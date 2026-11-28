@@ -1,9 +1,24 @@
-# tutor
+# OpenXen AI Tutor
 
-A website for a video call with a photorealistic AI tutor that speaks English and German. Everything except
-the tutor's brain runs on one local NVIDIA GPU: speech recognition, the cloned voice and the talking face. The
-brain is the Claude Code CLI of the user running the service. It was built to compare real-time avatar models
-and as the base for an instrument tutor that works with a keyboard through MCP tools.
+An addition to the [OpenXen](https://github.com/mcleinn/openxen) project: a video-call tutor that teaches
+playing an isomorphic microtonal keyboard. You talk to a photorealistic tutor in English or German; the tutor
+works with the instrument while teaching.
+
+How it connects to OpenXen:
+
+- **OpenXen MCP server.** The tutor reaches the keyboard through OpenXen's MCP server (`openxen-tutor`): it
+  lights keys, hears what was played, looks up chords, scales and key shapes, and runs exercises.
+- **Teaching skill.** How to teach is not built into this program. The tutor loads a skill file
+  (`openxen-tutor`, in `~/.claude/skills/openxen-tutor/SKILL.md`) that describes teaching at the isomorphic
+  microtonal keyboard: chords, inversions, progressions, fingerings and melodies in tunings such as 31 or 53
+  notes per octave.
+
+Both must be set up in the Claude Code configuration of the user who runs the tutor (see "Install"). Without
+them the tutor still works as a general conversation tutor.
+
+Everything except the tutor's brain runs on one local NVIDIA GPU: speech recognition, the cloned voice and the
+talking face. The brain is the Claude Code CLI of the user running the service. The project also serves to
+compare real-time avatar models.
 
 Private test project, not hardened for the open internet: there is no login, so only expose it to people you
 trust (see "Reach it from other devices").
@@ -40,6 +55,9 @@ Optional parts:
   sed "s/YOUR_USER/$USER/" deploy/tutor.service | sudo tee /etc/systemd/system/tutor.service
   sudo systemctl daemon-reload && sudo systemctl enable --now tutor
   ```
+- **OpenXen keyboard:** add OpenXen's MCP server to Claude Code under the name `openxen-tutor`
+  (`claude mcp add`, any scope) and put the skill file at `~/.claude/skills/openxen-tutor/SKILL.md`. The tutor
+  finds both at the start of each call; nothing has to be configured here.
 - **Settings** go into `/opt/tutor/local.env` (not in git), one `NAME=value` per line: `TUTOR_PORT` (8792),
   `TUTOR_MCP_SERVERS` (names of MCP servers from your Claude Code configuration the tutor may use),
   `TUTOR_IDLE_RELEASE_S` (300), `TUTOR_NEED_VRAM_MB` (14000), `TUTOR_PARAKEET` (a local `.nemo` file).
