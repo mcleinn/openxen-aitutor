@@ -1,0 +1,20 @@
+[Unit]
+Description=tutor: video-call tutor test site (speech in, Claude, speech out, talking avatar)
+After=network-online.target ollama.service
+Wants=network-online.target
+
+[Service]
+# Must run as the user whose Claude Code CLI is logged in: the tutor's brain is that CLI.
+# Replace YOUR_USER (scripts/install.sh prints the command that does it).
+User=YOUR_USER
+Group=YOUR_USER
+WorkingDirectory=/opt/tutor/app
+ExecStart=/opt/tutor/scripts/run.sh
+Nice=5
+MemoryMax=18G
+KillMode=control-group
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

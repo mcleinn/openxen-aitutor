@@ -1,0 +1,46 @@
+{
+  "id": "kenji",
+  "name": "Kenji",
+  "gender": "male",
+  "age": 35,
+  "description": "Qwen3-TTS CustomVoice preset 'aiden' (the user liked it for Kenji): a man in his mid thirties, calm, friendly, clear",
+  "aliases": [],
+  "refs": {
+    "en": {
+      "wav": "ref_en.wav",
+      "text": "Hi, I'm glad you're here. Today we'll take it step by step, and if anything is unclear, just ask me. There are no silly questions."
+    },
+    "de": {
+      "wav": "ref_de.wav",
+      "text": "Hallo, schön, dass du da bist. Heute gehen wir alles Schritt für Schritt durch, und wenn etwas unklar ist, frag mich einfach. Es gibt keine dummen Fragen."
+    }
+  },
+  "f0_hz": {
+    "en": 123.5,
+    "de": 127.4
+  },
+  "made": {
+    "design_model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+    "preset": "aiden",
+    "design_language": "en",
+    "instruct": null,
+    "design_seed": 1001,
+    "design_wer": 0.04,
+    "cloned_language": "de",
+    "clone_wer": 0.0,
+    "clone_clip": "clone_de_from_en1_0.wav",
+    "probe": {
+      "en": {
+        "f0_median_hz": 123.5,
+        "f0_spread_pct": 15.9,
+        "high_pct": 18.8
+      },
+      "de": {
+        "f0_median_hz": 127.4,
+        "f0_spread_pct": 14.1,
+        "high_pct": 6.2
+      }
+    },
+    "created": "2026-11-25 02:48"
+  }
+}

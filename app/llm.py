@@ -1,0 +1,135 @@
+"""The tutor's brain: one long-lived Claude Code CLI process per call, driven over stream-json.
+
+Keeping the process alive avoids the CLI's start-up cost on every turn (measured 2026-11-24 with
+Fable: 0.6-2.0 s to the first word on a warm process). The conversation history lives in the process.
+"""
+import asyncio
+import json
+import os
+import uuid
+
+MODELS = ["fable", "opus", "sonnet", "haiku"]
+CWD = os.environ.get("TUTOR_LLM_CWD", "/opt/tutor/run/llm")   # empty dir: no project files or CLAUDE.md
+
+_END = object()
+FLUSH = "\x00flush"          # ask() yields (FLUSH, tool name) when Claude starts a tool call
+
+# MCP servers the brain may use, by the name they were added under with `claude mcp add` (any scope).
+MCP_SERVERS = [n for n in os.environ.get("TUTOR_MCP_SERVERS", "openxen-tutor").split(",") if n.strip()]
+
+
+def mcp_file():
+    """Write the wanted servers from ~/.claude.json to run/llm/mcp.json (0600, it holds their tokens).
+    Returns (path, [names found]). The CLI gets only these: no claude.ai connectors, no project servers."""
+    found = {}
+    try:
+        with open(os.path.expanduser("~/.claude.json")) as f:
+            j = json.load(f)
+        scopes = [j.get("mcpServers") or {}] + [(v.get("mcpServers") or {}) for v in (j.get("projects") or {}).values()]
+        for name in MCP_SERVERS:
+            for sc in scopes:
+                if name in sc:
+                    found[name] = sc[name]
+                    break
+    except Exception:
+        pass
+    os.makedirs(CWD, exist_ok=True)
+    path = os.path.join(CWD, "mcp.json")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump({"mcpServers": found}, f)
+    return path, sorted(found)
+
+
+class Claude:
+    def __init__(self, model: str, system_prompt: str):
+        self.model, self.system_prompt = model, system_prompt
+        self.proc = None
+        self._reader = None
+        self._outstanding = 0      # results the CLI still owes us
+        self._skip = 0             # of those, how many belong to abandoned turns
+        self._queue = None         # deltas of the current turn
+        self.on_tool = None        # callback(kind "call"|"result", id, name, data, is_error), for the call record
+
+    async def start(self):
+        path, names = mcp_file()
+        # Built-in tools: only Skill (user skills in ~/.claude/skills). Nothing can prompt in -p mode, so
+        # the skill tool and the listed servers' tools are allowed up front.
+        self.proc = await asyncio.create_subprocess_exec(
+            "claude", "-p", "--model", self.model,
+            "--input-format", "stream-json", "--output-format", "stream-json",
+            "--include-partial-messages", "--verbose",
+            "--tools", "Skill", "--allowedTools", "Skill", *[f"mcp__{n}" for n in names],
+            "--strict-mcp-config", "--mcp-config", path,
+            "--no-session-persistence", "--system-prompt", self.system_prompt,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, cwd=CWD, limit=1 << 22)
+        self._reader = asyncio.create_task(self._read())
+
+    async def _read(self):
+        while True:
+            line = await self.proc.stdout.readline()
+            if not line:
+                if self._queue:
+                    self._queue.put_nowait(_END)
+                return
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            kind = ev.get("type")
+            if self.on_tool and kind in ("assistant", "user"):
+                try:
+                    content = ev.get("message", {}).get("content")
+                    for b in content if isinstance(content, list) else []:
+                        if b.get("type") == "tool_use":
+                            self.on_tool("call", b.get("id"), b.get("name", ""), b.get("input"), False)
+                        elif b.get("type") == "tool_result":
+                            self.on_tool("result", b.get("tool_use_id"), "", b.get("content"), bool(b.get("is_error")))
+                except Exception:
+                    pass
+            if kind == "stream_event" and self._skip == 0 and self._queue:
+                e = ev.get("event", {})
+                if e.get("type") == "content_block_start" and e.get("content_block", {}).get("type") == "tool_use":
+                    self._queue.put_nowait((FLUSH, e["content_block"].get("name", "").split("__")[-1]))
+                elif e.get("type") == "content_block_delta" and e.get("delta", {}).get("type") == "text_delta":
+                    self._queue.put_nowait(e["delta"]["text"])
+            elif kind == "result":
+                self._outstanding = max(0, self._outstanding - 1)
+                if self._skip > 0:
+                    self._skip -= 1
+                elif self._queue:
+                    self._queue.put_nowait(_END)
+
+    def _write(self, obj):
+        self.proc.stdin.write((json.dumps(obj) + "\n").encode())
+
+    async def ask(self, text: str):
+        """Async generator of text deltas. Abandon it (and call interrupt()) to cut the reply short."""
+        self._skip = self._outstanding
+        self._outstanding += 1
+        self._queue = q = asyncio.Queue()
+        self._write({"type": "user", "message": {"role": "user", "content": text}})
+        await self.proc.stdin.drain()
+        while True:
+            item = await q.get()
+            if item is _END:
+                return
+            yield item
+
+    def interrupt(self):
+        """Stop the reply in progress. What was already said stays in the history."""
+        if self.proc and self.proc.returncode is None and self._outstanding:
+            self._write({"type": "control_request", "request_id": uuid.uuid4().hex,
+                         "request": {"subtype": "interrupt"}})
+        self._queue = None
+
+    async def close(self):
+        if self._reader:
+            self._reader.cancel()
+        if self.proc and self.proc.returncode is None:
+            try:
+                self.proc.stdin.close()
+                await asyncio.wait_for(self.proc.wait(), 3)
+            except Exception:
+                self.proc.kill()

@@ -1,0 +1,25 @@
+# downloaded or built by scripts/install.sh
+.tools/
+bin/
+models/
+third_party/
+**/.venv/
+
+# runtime state: sockets, the brain's MCP config (holds access tokens), call records, measurements
+run/
+logs/
+local.env
+
+# local only
+.attic/
+__pycache__/
+*.pyc
+voices/*/candidates/
+tools/imagegen/out/
+
+# tutor pictures: only the generated ones are in git; uploads and third-party pictures stay local
+characters/*
+!characters/.gitkeep
+!characters/personas.json
+!characters/emma.png
+!characters/kenji.png

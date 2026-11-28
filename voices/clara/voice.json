@@ -1,0 +1,51 @@
+{
+  "id": "clara",
+  "name": "Clara",
+  "gender": "female",
+  "age": 30,
+  "description": "A German woman around thirty with a warm, natural mid-range voice; calm, grounded and conversational, serious but friendly, never enthusiastic or performative",
+  "aliases": [
+    "serena",
+    "vivian",
+    "ono_anna",
+    "sohee"
+  ],
+  "refs": {
+    "en": {
+      "wav": "ref_en.wav",
+      "text": "Hi, I'm glad you're here. Today we'll take it step by step, and if anything is unclear, just ask me. There are no silly questions."
+    },
+    "de": {
+      "wav": "ref_de.wav",
+      "text": "Hallo, schön, dass du da bist. Heute gehen wir alles Schritt für Schritt durch, und wenn etwas unklar ist, frag mich einfach. Es gibt keine dummen Fragen."
+    }
+  },
+  "f0_hz": {
+    "de": 211.5,
+    "en": 221.4
+  },
+  "made": {
+    "design_model": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+    "preset": null,
+    "design_language": "de",
+    "instruct": "A German woman around thirty with a warm, natural mid-range voice; calm, grounded and conversational, serious but friendly, never enthusiastic or performative. Muttersprachler, akzentfreies Hochdeutsch. Gesprächig und unaufgeregt, nicht gespielt: ruhiges, gleichmäßiges Tempo und eine entspannte, gleichbleibende Stimmlage.",
+    "design_seed": 1000,
+    "design_wer": 0.0,
+    "cloned_language": "en",
+    "clone_wer": 0.0,
+    "clone_clip": "clone_en_from_de0_0.wav",
+    "probe": {
+      "de": {
+        "f0_median_hz": 211.5,
+        "f0_spread_pct": 12.0,
+        "high_pct": 6.2
+      },
+      "en": {
+        "f0_median_hz": 221.4,
+        "f0_spread_pct": 11.2,
+        "high_pct": 0.0
+      }
+    },
+    "created": "2026-11-25 03:09"
+  }
+}

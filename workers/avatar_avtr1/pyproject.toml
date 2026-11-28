@@ -1,0 +1,46 @@
+[project]
+name = "avatar-avtr1-worker"
+version = "0.1.0"
+description = "Streaming AVTR-1 (Avaturn) avatar worker for the tutor (protocol: /opt/tutor/workers/protocol.py). Port of upstream pixi.toml 'renderer' env to uv."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "avtr1-renderer",
+    # upstream pins torch >=2.5.1,<2.8 (cu128); 2.7.x cu128 has sm_120 (Blackwell) kernels
+    "torch==2.7.1",
+    # upstream pins tensorrt<=10.12, but on sm_120 10.12 builds a SPADE-decoder engine whose Myelin InstanceNorm
+    # kernel fails at runtime (CUDA error 720 -> garbage frames); 10.16.1 fixes it
+    "tensorrt-cu12==10.16.1.11",
+    "onnxruntime-gpu>=1.20,<1.24",  # 1.24+ wheels are CUDA 13 builds; torch stack here is cu12
+    "numpy==2.0.2",
+    "einops>=0.8.1,<0.9",
+    "anyio==4.11.0",
+    "huggingface_hub>=0.30,<1",
+    "imageio>=2.37.0,<3",
+    "imageio-ffmpeg>=0.6.0,<0.7",
+    "opencv-python-headless>=4.11.0.86,<4.12",
+    "tqdm>=4.67.1,<5",
+    "attrs>=25.3.0,<26",
+    "tenacity>=9.1.2,<10",
+    "kornia>=0.8.1,<0.9",
+    "scikit-image>=0.25.2,<0.26",
+    "soxr>=0.4.0,<0.5",
+    "roma>=1.5.4,<2",
+    "av>=14,<18",
+    "soundfile>=0.13.1,<0.14",
+    "safetensors>=0.5,<1",
+    # build-time (TRT engine building)
+    "onnx>=1.17,<2",
+    "onnx-graphsurgeon>=0.5",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+avtr1-renderer = { path = "/opt/tutor/third_party/avtr-1", editable = true }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true

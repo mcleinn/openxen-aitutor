@@ -1,0 +1,35 @@
+[project]
+name = "avatar-flashhead"
+version = "0.1.0"
+description = "Streaming talking-head avatar worker (SoulX-FlashHead Lite)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "torch==2.7.1",
+    "torchvision==0.22.1",
+    "numpy<2.3",
+    "diffusers>=0.34.0",
+    "transformers==4.57.3",
+    "accelerate>=1.8.1",
+    "safetensors",
+    "einops",
+    "loguru",
+    "pyyaml",
+    "easydict",
+    "opencv-python-headless>=4.12.0.88",
+    "pillow",
+    "huggingface_hub[cli]",
+    "soundfile",
+    "pyloudnorm",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true

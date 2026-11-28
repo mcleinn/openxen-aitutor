@@ -1,0 +1,541 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video tutor</title>
+<style>
+  :root { --bg:#0f1115; --panel:#181b22; --line:#2a2f3a; --text:#e7e9ee; --dim:#8b93a3; --accent:#5b9dff; --bad:#ff6b6b; --ok:#4cd08a; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui, sans-serif; }
+  main { max-width:1100px; margin:0 auto; padding:16px; display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:16px; }
+  @media (max-width:860px) and (orientation:portrait) { main { grid-template-columns:1fr; padding:10px; } }
+  /* phone held sideways: picture left, everything else in a column that scrolls on its own */
+  @media (max-height:560px) and (orientation:landscape) {
+    main { grid-template-columns:minmax(0,1fr) minmax(270px,44%); padding:8px; gap:10px; height:100dvh; }
+    main > section { min-height:0; display:flex; flex-direction:column; }
+    .stage { max-height:none; flex:1; min-height:0; aspect-ratio:auto; }
+    .bar { margin-top:6px; gap:6px; } .bar button { padding:7px 10px; } #text { display:none; }
+    aside { overflow:auto; max-height:calc(100dvh - 16px); padding-right:2px; }
+    #clist, #cbody { max-height:calc(100dvh - 78px); }
+  }
+  .stage { position:relative; background:#000; border-radius:14px; overflow:hidden; aspect-ratio:1/1; max-height:78vh; margin:0 auto; width:100%; }
+  canvas { width:100%; height:100%; object-fit:contain; display:block; }
+  .under { margin-top:10px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; } label.inline { display:inline-flex; justify-content:flex-start; gap:6px; margin:0; font-size:13px; } .badge { background:var(--panel); border:1px solid var(--line); padding:4px 10px; border-radius:20px; font-size:13px; color:var(--dim); }
+  .badge.live::before { content:""; display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--ok); margin-right:6px; }
+  .caption { display:none; }   /* the spoken text is only in the transcript panel */
+  .caption .you { color:var(--dim); font-size:13px; }
+  .voiceonly { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--dim); }
+  .ringbox { position:relative; width:min(62%, 300px); aspect-ratio:1/1; display:flex; align-items:center; justify-content:center; text-align:center; }
+  .ringbox svg { position:absolute; inset:0; width:100%; height:100%; transform:rotate(-90deg); opacity:0; transition:opacity .3s; }
+  .ringbox.on svg { opacity:1; }
+  .ringbox circle { fill:none; stroke-width:4; } .ringbox .bg { stroke:var(--line); } .ringbox .fg { stroke:var(--accent); stroke-linecap:round; stroke-dasharray:339.3; stroke-dashoffset:339.3; }
+  .ovtext { padding:0 8%; } #ovText { color:var(--text); font-size:18px; } #ovSub { font-size:13px; margin-top:6px; min-height:2.6em; white-space:pre-line; }
+  .bar { display:flex; gap:8px; margin-top:12px; flex-wrap:wrap; }
+  button, select, input[type=text] { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:9px; padding:9px 12px; font:inherit; }
+  button { cursor:pointer; } button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  button.danger { background:var(--bad); border-color:var(--bad); color:#fff; } button:disabled { opacity:.5; cursor:default; }
+  input[type=text] { flex:1; min-width:120px; }
+  aside { display:flex; flex-direction:column; gap:14px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px 14px; }
+  .card h2 { margin:0 0 8px; font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--dim); font-weight:600; }
+  label { display:flex; justify-content:space-between; align-items:center; gap:10px; margin:6px 0; color:var(--dim); font-size:14px; }
+  label select { width:190px; padding:6px 8px; }
+  table { width:100%; border-collapse:collapse; font-size:13.5px; font-variant-numeric:tabular-nums; }
+  td { padding:3px 0; } td:last-child { text-align:right; } tr.total td { border-top:1px solid var(--line); font-weight:600; padding-top:6px; }
+  .small { font-size:12.5px; color:var(--dim); } a { color:var(--accent); }
+  details.card > summary { cursor:pointer; list-style:none; font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--dim); font-weight:600; display:flex; justify-content:space-between; }
+  details.card > summary::-webkit-details-marker { display:none; } details.card > summary::after { content:"›"; font-size:16px; line-height:1; transition:transform .15s; }
+  details.card[open] > summary::after { transform:rotate(90deg); } details.card[open] > summary { margin-bottom:8px; }
+  /* call list, styled like a phone's "Recents" */
+  .calls { padding:0; overflow:hidden; --me:#2f6fd6; --them:#262b36; --go:#34c46a; }
+  .chead { display:flex; align-items:center; gap:10px; padding:10px 12px; border-bottom:1px solid var(--line); min-height:58px; }
+  .chead h3 { margin:0; font-size:17px; font-weight:650; flex:1; } .chead .who { flex:1; min-width:0; }
+  .who b { display:block; font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } .who span { font-size:12px; color:var(--dim); display:flex; align-items:center; gap:4px; }
+  .ib { width:36px; height:36px; padding:0; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; flex:none; background:transparent; border-color:transparent; color:var(--accent); }
+  .ib:hover { background:var(--them); } .ib.go { background:var(--go); color:#fff; } .ib.del { color:var(--bad); } .ib svg, .who svg, .row svg, .sep svg, .tool svg { width:18px; height:18px; flex:none; }
+  .who svg, .row .meta svg, .sep svg, .tool svg { width:14px; height:14px; }
+  .face { width:44px; height:44px; border-radius:50%; flex:none; background:#39404f center/cover; display:flex; align-items:center; justify-content:center; font-weight:650; color:#dfe4ee; overflow:hidden; }
+  .face img { width:100%; height:100%; object-fit:cover; object-position:50% 20%; } .chead .face { width:38px; height:38px; }
+  #clist { max-height:min(56vh, 520px); overflow:auto; }
+  .row { display:flex; align-items:center; gap:12px; padding:9px 12px; cursor:pointer; position:relative; }
+  .row:hover { background:#1e222b; } .row + .row::before { content:""; position:absolute; left:68px; right:0; top:0; border-top:1px solid var(--line); }
+  .row .mid { flex:1; min-width:0; } .row .name { font-weight:600; display:flex; gap:6px; align-items:baseline; } .row .name small { font-weight:400; color:var(--dim); font-size:12px; margin-left:auto; white-space:nowrap; }
+  .row .meta { font-size:12.5px; color:var(--dim); display:flex; align-items:center; gap:5px; } .row .prev { font-size:12.5px; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .row.live .name { color:var(--go); } .empty { padding:22px 14px; color:var(--dim); text-align:center; font-size:14px; }
+  #cbody { max-height:min(56vh, 520px); overflow:auto; padding:10px 12px 12px; display:flex; flex-direction:column; gap:6px; }
+  #chatOld, #log { display:flex; flex-direction:column; gap:6px; } #chatOld:empty, #log:empty { display:none; }
+  .b { max-width:86%; padding:7px 11px; border-radius:16px; font-size:14px; line-height:1.38; overflow-wrap:anywhere; }
+  .b.t { align-self:flex-start; background:var(--them); border-bottom-left-radius:5px; } .b.u { align-self:flex-end; background:var(--me); color:#fff; border-bottom-right-radius:5px; }
+  .b.aside { align-self:flex-end; background:none; color:var(--dim); font-style:italic; font-size:12.5px; padding:0 6px; }
+  .sep { align-self:center; font-size:12px; color:var(--dim); display:flex; align-items:center; gap:5px; margin:8px 0 2px; }
+  .tool { align-self:center; font-size:12px; color:var(--dim); border:1px solid var(--line); border-radius:12px; padding:2px 9px; display:flex; align-items:center; gap:5px; cursor:pointer; max-width:100%; flex-wrap:wrap; justify-content:center; }
+  .tool.err { color:var(--bad); } .tool pre { display:none; flex-basis:100%; margin:4px 0; white-space:pre-wrap; overflow-wrap:anywhere; font-size:11.5px; text-align:left; } .tool.openx pre { display:block; }
+  .meter { height:4px; background:var(--line); border-radius:2px; overflow:hidden; margin-top:8px; } .meter i { display:block; height:100%; width:0; background:var(--ok); }
+  #notice { color:var(--bad); min-height:1.2em; margin-top:8px; font-size:14px; }
+</style>
+</head>
+<body>
+<main>
+  <section>
+    <div class="stage">
+      <canvas id="cv" width="512" height="512"></canvas>
+      <div class="voiceonly" id="voiceonly"><div class="ringbox" id="ringbox">
+        <svg viewBox="0 0 120 120"><circle class="bg" cx="60" cy="60" r="54"/><circle class="fg" id="ringfg" cx="60" cy="60" r="54"/></svg>
+        <div class="ovtext"><div id="ovText">Press “Start call”</div><div id="ovSub"></div></div></div></div>
+    </div>
+    <div class="bar">
+      <button class="primary" id="call">Start call</button>
+      <button id="mute" disabled>Mute mic</button>
+      <button id="stop" disabled>Stop talking</button>
+      <input type="text" id="text" placeholder="…or type a message and press Enter" disabled>
+    </div>
+    <div class="meter"><i id="level"></i></div>
+    <div class="under"><span class="badge" id="status">Not connected</span>
+      <label class="inline" title="A new call picks up the most recent conversation with the chosen tutor. Switch off to start fresh."><input type="checkbox" id="cont" checked> Continue last conversation</label></div>
+    <div class="caption"><div class="you" id="capYou"></div><div id="capTutor"></div></div>
+    <div id="notice"></div>
+  </section>
+  <aside>
+    <div class="card calls" id="calls">
+      <div class="chead" id="chead"></div>
+      <div id="clist"></div>
+      <div id="cbody" hidden><div id="chatOld"></div><div id="log"></div></div>
+    </div>
+    <details class="card" id="setup">
+      <summary>Setup</summary>
+      <label>Avatar <select id="avatar"><option value="">Voice only</option></select></label>
+      <label>Tutor <select id="character"></select></label>
+      <label>Brain <select id="model"></select></label>
+      <label>Language <select id="lang"><option value="auto">Auto (EN / DE)</option><option value="en">English</option><option value="de">Deutsch</option></select></label>
+      <label>Voice <select id="voice"></select></label>
+      <label>Let me interrupt <input type="checkbox" id="barge" checked></label>
+      <label title="If the lips seem ahead of the sound, move right; if they lag behind, move left.">Lip-sync: picture later by <span id="syncv">0</span> ms <input type="range" id="sync" min="-200" max="400" step="20" value="0" style="width:110px"></label>
+      <div class="small">Use headphones if the tutor interrupts itself. Upload a character: <input type="file" id="upload" accept="image/*,video/*" style="width:150px"></div>
+    </details>
+    <details class="card" id="timing">
+      <summary>Response time, last turn</summary>
+      <table id="marks"><tr><td class="small">No turn yet</td></tr></table>
+      <div class="small" style="margin-top:6px"><a href="api/turns.csv" id="csv">All turns as CSV</a></div>
+    </details>
+  </aside>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const base = location.pathname.replace(/\/(index\.html)?$/, "");
+const wsUrl = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + base + "/ws";
+$("csv").href = base + "/api/turns.csv";
+
+let ws, ctx, micStream, capNode, playNode, inCall = false, muted = false;
+let srcRate = 24000, fps = 25, silenceWait = 0.35;
+let frames = [], pushed = 0, played = 0, minTurn = 0, speaking = false;
+let gate = false, epoch = 0, awaiting = false, lastFace = "";   // gate: drop video while the face is being switched
+let turnStat = null;   // {id, tRecv, tPlay, n, tLast, marks}
+const cv = $("cv"), g = cv.getContext("2d");
+
+const worklets = `
+class Capture extends AudioWorkletProcessor {            // mic -> 16 kHz Int16, 100 ms blocks
+  constructor() { super(); this.ratio = sampleRate / 16000; this.pos = 0; this.out = []; this.acc = 0; this.n = 0; }
+  process(inputs) {
+    const ch = inputs[0][0];
+    if (ch) {
+      for (let i = 0; i < ch.length; i++) {
+        this.acc += ch[i]; this.n++; this.pos++;
+        if (this.pos >= this.ratio) { this.out.push(this.acc / this.n); this.acc = 0; this.n = 0; this.pos -= this.ratio; }
+      }
+      if (this.out.length >= 1600) {
+        const pcm = new Int16Array(this.out.length); let sq = 0;
+        for (let i = 0; i < pcm.length; i++) { const v = this.out[i]; sq += v * v; pcm[i] = Math.max(-32768, Math.min(32767, v * 32767)); }
+        this.port.postMessage({ pcm: pcm.buffer, rms: Math.sqrt(sq / pcm.length) }, [pcm.buffer]); this.out = [];
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("capture", Capture);
+
+class Player extends AudioWorkletProcessor {             // tutor speech; its clock drives the video
+  constructor() {
+    super(); this.q = []; this.head = 0; this.queued = 0; this.played = 0; this.frac = 0; this.rate = 24000;
+    this.running = false; this.ended = false; this.last = 0; this.tick = 0;
+    this.port.onmessage = e => {
+      const d = e.data;
+      if (d.rate) this.rate = d.rate;
+      if (d.clear) { this.q = []; this.head = 0; this.queued = 0; this.played = 0; this.frac = 0; this.running = false; this.ended = false; }
+      if (d.push) { this.q.push(d.push); this.queued += d.push.length; }
+      if (d.end) this.ended = true;
+    };
+  }
+  next() {
+    while (this.q.length && this.head >= this.q[0].length) { this.q.shift(); this.head = 0; }
+    if (!this.q.length) return null;
+    this.queued--; this.played++; return this.q[0][this.head++];
+  }
+  process(_, outputs) {
+    const out = outputs[0][0], step = this.rate / sampleRate;
+    const lead = this.rate * 0.12;                       // buffer a little before (re)starting so bursts don't stutter
+    if (!this.running && (this.queued >= lead || (this.ended && this.queued > 0))) {
+      this.running = true; this.port.postMessage({ started: true });
+    }
+    if (this.running) {
+      for (let i = 0; i < out.length; i++) {
+        this.frac += step;
+        while (this.frac >= 1) { const v = this.next(); this.frac -= 1; if (v === null) { this.running = false; break; } this.prev = this.last; this.last = v; }
+        if (!this.running) break;
+        out[i] = (this.prev || 0) + (this.last - (this.prev || 0)) * this.frac;
+      }
+      if (!this.running && this.ended) { this.ended = false; this.port.postMessage({ finished: true }); }
+    }
+    if (++this.tick % 3 === 0) this.port.postMessage({ played: this.played });
+    return true;
+  }
+}
+registerProcessor("player", Player);`;
+
+function status(t, live) {
+  $("status").textContent = t; $("status").classList.toggle("live", !!live);
+  $("status").style.display = /^(Loading|Connecting)/.test(t) ? "none" : "";   // while loading, the ring in the middle says it
+}
+function notice(t) { $("notice").textContent = t || ""; }
+// ---- call list ("Recents") and conversations ----
+const NOLOG = new URLSearchParams(location.search).has("nolog");
+const svg = d => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + d + "</svg>";
+const IC = {
+  phone: svg('<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.800.6 2.800.7a2 2 0 0 1 1.700 2z"/>'),
+  video: svg('<rect x="2" y="6" width="13" height="12" rx="2"/><path d="m22 8-7 4 7 4z"/>'),
+  back: svg('<path d="m15 18-6-6 6-6"/>'),
+  trash: svg('<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v5M14 11v5"/>'),
+  tool: svg('<path d="M14.700 6.300a4 4 0 0 0-5.400 5.400L3 18l3 3 6.300-6.300a4 4 0 0 0 5.400-5.400l-2.400 2.400-2-2z"/>'),
+  music: svg('<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>'),
+};
+let calls = [], viewId = null, liveId = null, liveOld = "", infoAv = {};
+const esc = t => String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+function fmtWhen(ts) {
+  const d = new Date(ts * 1000), n = new Date(), hm = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const days = Math.round((new Date(n.getFullYear(), n.getMonth(), n.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+  if (days === 0) return "Today " + hm; if (days === 1) return "Yesterday " + hm;
+  if (days < 7) return d.toLocaleDateString([], { weekday: "long" }) + " " + hm;
+  return d.toLocaleDateString([], { day: "numeric", month: "short", year: d.getFullYear() === n.getFullYear() ? undefined : "numeric" }) + ", " + hm;
+}
+function fmtDur(s) { s = Math.round(s || 0); if (s < 60) return s + " s"; const m = Math.round(s / 60); return m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min"; }
+function faceHtml(c) { return '<div class="face">' + (c.character ? '<img src="' + base + "/api/face/" + encodeURIComponent(c.character) + '" alt="" onerror="this.replaceWith(document.createTextNode(\'' + esc((c.tutor || "?")[0]) + '\'))">' : esc((c.tutor || "?")[0])) + "</div>"; }
+function kindIcon(c) { return c.avatar ? IC.video : IC.phone; }
+function metaLine(c) { return kindIcon(c) + (c.id === liveId ? "Live now" : fmtWhen(c.ts) + " · " + fmtDur(c.dur)) + (c.avatar ? " · " + esc(infoAv[c.avatar] || c.avatar) : " · voice only"); }
+async function loadCalls() {
+  try { calls = await (await fetch(base + "/api/calls")).json(); } catch (e) { return; }
+  if (viewId && viewId !== liveId && !calls.some(c => c.id === viewId)) viewId = null;
+  viewId ? showCall(viewId) : showList();
+}
+function showList(keep) {
+  if (!keep) viewId = null; $("cbody").hidden = true; $("clist").hidden = false;
+  $("chead").innerHTML = "<h3>Recents</h3>";
+  $("clist").innerHTML = calls.length ? calls.map(c => '<div class="row' + (c.id === liveId ? " live" : "") + '" data-id="' + c.id + '">' + faceHtml(c) +
+    '<div class="mid"><div class="name">' + esc(c.tutor) + (c.continues ? " <small>continued</small>" : "") + '</div><div class="meta">' + metaLine(c) + '</div>' +
+    (c.preview ? '<div class="prev">' + esc(c.preview) + "</div>" : "") + '</div>' +
+    (c.id === liveId ? "" : '<button class="ib go" title="Continue this conversation" data-call="' + c.id + '">' + IC.phone + "</button>") + "</div>").join("")
+    : '<div class="empty">No calls yet. Your calls and conversations will appear here.</div>';
+}
+function bubble(box, cls, text) {
+  const last = box.lastElementChild;
+  if (cls === "t" && last && last.className === "b t") { last.textContent += " " + text; return; }
+  const d = document.createElement("div"); d.className = "b " + cls; d.textContent = text; box.append(d);
+}
+function toolChip(box, it) {
+  const d = document.createElement("div"); d.className = "tool" + (it.error ? " err" : "");
+  d.innerHTML = (/listen|demo|run_exercise/.test(it.name) ? IC.music : IC.tool) + "<span>" + esc(String(it.name || "tool").split("__").pop()) + "</span>" +
+    (it.input || it.result ? "<pre>" + esc((it.input && it.input !== "{}" ? it.input + "\n" : "") + (it.result ? "→ " + it.result : "")) + "</pre>" : "");
+  d.onclick = () => d.classList.toggle("openx"); box.append(d);
+}
+function renderThread(box, thread) {
+  box.replaceChildren();
+  for (const c of thread) {
+    const sep = document.createElement("div"); sep.className = "sep"; sep.innerHTML = kindIcon(c) + esc(c.tutor) + " · " + fmtWhen(c.ts) + " · " + fmtDur(c.dur); box.append(sep);
+    for (const it of c.items) it.type === "tool" ? toolChip(box, it) : bubble(box, it.type === "user" ? "u" : it.type === "aside" ? "aside" : "t", it.type === "aside" ? "(" + it.text + ")" : it.text);
+  }
+}
+async function showCall(id) {
+  viewId = id; const live = id === liveId, c = calls.find(x => x.id === id) || liveMeta || {};
+  $("clist").hidden = true; $("cbody").hidden = false; $("log").style.display = live ? "" : "none";
+  $("chead").innerHTML = '<button class="ib" id="cback" title="Back">' + IC.back + "</button>" + faceHtml(c) + '<div class="who"><b>' + esc(c.tutor || "") + "</b><span>" + metaLine(c) + "</span></div>" +
+    (live ? "" : '<button class="ib go" id="ccont" title="Continue this conversation">' + IC.phone + '</button><button class="ib del" id="cdel" title="Delete this call">' + IC.trash + "</button>");
+  $("cback").onclick = showList;
+  if ($("ccont")) $("ccont").onclick = () => continueCall(id);
+  if ($("cdel")) $("cdel").onclick = async () => { if (!confirm("Delete this call and its conversation?")) return; await fetch(base + "/api/calls/" + id, { method: "DELETE" }); viewId = null; loadCalls(); };
+  const want = live ? (liveMeta && liveMeta.continues) : id;
+  if (!want) { $("chatOld").replaceChildren(); return; }
+  try { const th = await (await fetch(base + "/api/calls/" + want)).json(); if (viewId === id && Array.isArray(th)) renderThread($("chatOld"), th); } catch (e) {}
+  $("cbody").scrollTop = 1e9;
+}
+let liveMeta = null;
+function continueCall(id) {
+  if (inCall) { notice("End the current call first."); return; }
+  const c = calls.find(x => x.id === id); if (!c) return;
+  const pick = (sel, v) => { const o = [...sel.options].find(o => o.value === v && !o.disabled); if (o) sel.value = v; };
+  pick($("avatar"), c.avatar); showCharacters(); pick($("character"), c.character);
+  window.scrollTo({ top: 0, behavior: "smooth" }); startCall(id);
+}
+$("calls").addEventListener("click", e => {
+  const b = e.target.closest("[data-call]"); if (b) { e.stopPropagation(); continueCall(b.dataset.call); return; }
+  const r = e.target.closest(".row"); if (r) showCall(r.dataset.id);
+});
+function logLine(cls, t) { cls === "tool" ? toolChip($("log"), { name: t }) : bubble($("log"), cls === "a" ? "aside" : cls, t); if (viewId === liveId) $("cbody").scrollTop = 1e9; }
+function cfg() { return { avatar: $("avatar").value, character: $("character").value, model: $("model").value || "fable", lang: $("lang").value, voice: $("voice").value, barge: $("barge").checked }; }
+function fill(sel, items, value) {
+  const keep = sel.id === "avatar" ? [sel.options[0]] : [];
+  sel.replaceChildren(...keep, ...items.map(i => { const o = document.createElement("option"); o.value = i.id ?? i; o.textContent = i.label ?? i; if (i.needs) o.dataset.needs = i.needs; if (i.image !== undefined) { o.dataset.image = i.image ? 1 : ""; o.dataset.video = i.video ? 1 : ""; o.dataset.voice = i.voice || ""; } if (i.installed === false) { o.disabled = true; o.textContent += " (" + (i.why || "not installed") + ")"; } return o; }));
+  if (value !== undefined) sel.value = value;
+}
+
+function fillAll(info, c) {
+  for (const a of info.avatars || []) infoAv[a.id] = a.label;
+  fill($("avatar"), info.avatars, c.avatar || ""); fill($("model"), info.models, c.model || "fable");
+  fill($("voice"), [{ id: "", label: "Match tutor" }, ...info.voices], c.voice || ""); fill($("character"), info.characters, c.character || "");
+  if (c.lang) $("lang").value = c.lang;
+  if (c.barge !== undefined) $("barge").checked = c.barge;
+  if ($("avatar").selectedIndex < 0) $("avatar").value = "";
+  showCharacters();
+}
+// only offer the character files the selected avatar can use (image or video)
+function showCharacters() {
+  const needs = ($("avatar").selectedOptions[0] || {}).dataset?.needs || "";
+  let first = null;
+  for (const o of $("character").options) { o.hidden = o.disabled = !!needs && !o.dataset[needs]; if (!o.disabled && !first) first = o; }
+  let cur = $("character").selectedOptions[0];
+  if ((!cur || cur.disabled) && first) { $("character").value = first.value; cur = first; }
+  const auto = $("voice").options[0];
+  if (auto && auto.value === "") auto.textContent = "Match tutor" + (cur && cur.dataset.voice ? " (" + cur.dataset.voice + ")" : "");
+}
+fetch(base + "/api/info").then(r => r.json()).then(i => fillAll(i, saved())).catch(() => notice("Could not load the settings from the server."));
+
+// Each start-up step has a time limit and says on screen what it is waiting for, so a phone that
+// hangs on one of them (microphone prompt, audio start) shows where instead of a bare "Calling…".
+function within(promise, ms, what) {
+  return Promise.race([promise, new Promise((_, no) => setTimeout(() => no(new Error(what)), ms))]);
+}
+async function startAudio() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("this browser gives the page no microphone access (open it over https, not inside another app's built-in browser)");
+  // Created and resumed right in the tap: iOS Safari leaves an AudioContext that is created after
+  // an await suspended, and its resume() then never finishes.
+  const c = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" });
+  const resumed = c.resume().catch(() => {});
+  try {
+    $("ovSub").textContent = "Waiting for microphone permission…";
+    micStream = await within(navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }),
+                             30000, "no answer to the microphone permission prompt (check the browser's site settings)");
+    $("ovSub").textContent = "Starting audio…";
+    if (!c.audioWorklet) throw new Error("this browser does not support the audio features the call needs");
+    await within(c.audioWorklet.addModule(URL.createObjectURL(new Blob([worklets], { type: "application/javascript" }))), 10000, "the audio engine did not load");
+    await within(resumed, 3000, "sound could not be started").catch(() => {});   // not fatal: it starts with the next tap
+  } catch (e) { try { c.close(); } catch (x) {} if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; } throw e; }
+  ctx = c;
+  capNode = new AudioWorkletNode(ctx, "capture");
+  capNode.port.onmessage = e => {
+    $("level").style.width = Math.min(100, e.data.rms * 400) + "%";
+    if (inCall && !muted && ws && ws.readyState === 1) ws.send(e.data.pcm);
+  };
+  ctx.createMediaStreamSource(micStream).connect(capNode);
+  playNode = new AudioWorkletNode(ctx, "player", { outputChannelCount: [1] });
+  playNode.port.onmessage = e => {
+    if (e.data.played !== undefined) played = e.data.played;
+    if (e.data.started && turnStat && !turnStat.tPlay) turnStat.tPlay = performance.now();
+    if (e.data.finished) { speaking = false; $("stop").disabled = true; }
+  };
+  playNode.connect(ctx.destination);
+}
+
+// Loading ring around the overlay text. The server announces the steps with the time each took last
+// time; within a step the ring advances with the clock (slowing down if the step overruns).
+let prog = null, progShown = 0;
+function setProgress(p) {
+  if (!p) { prog = null; progShown = 0; $("ringbox").classList.remove("on"); $("ringfg").style.strokeDashoffset = 339.3; $("ovSub").textContent = ""; return; }
+  prog = { steps: p.steps, i: p.i, t0: performance.now(), done: !!p.done };
+  $("ringbox").classList.add("on");
+}
+function progressTick() {
+  if (prog) {
+    const total = prog.steps.reduce((a, s) => a + s.expect, 0) || 1;
+    let f = 1;
+    if (!prog.done) {
+      const before = prog.steps.slice(0, prog.i).reduce((a, s) => a + s.expect, 0), cur = prog.steps[prog.i].expect || 0.1;
+      const el = (performance.now() - prog.t0) / 1000;
+      const part = el < cur * 0.9 ? el : cur * (0.9 + 0.09 * (1 - Math.exp(-(el - cur * 0.9) / (cur * 0.5 + 1))));
+      f = (before + part) / total;
+      $("ovSub").textContent = prog.steps[prog.i].label + "…\n" + Math.round(Math.max(progShown, f) * 100) + " %";
+    }
+    progShown = Math.max(progShown, Math.min(1, f));
+    $("ringfg").style.strokeDashoffset = 339.3 * (1 - progShown);
+  }
+  requestAnimationFrame(progressTick);
+}
+requestAnimationFrame(progressTick);
+
+// Messenger-style tones: rising = connected, falling = disconnected.
+function tone(notes) {
+  if (!ctx || ctx.state !== "running") return;
+  let t = ctx.currentTime + 0.02;
+  for (const [hz, dur] of notes) {
+    const o = ctx.createOscillator(), a = ctx.createGain();
+    o.type = "sine"; o.frequency.value = hz;
+    a.gain.setValueAtTime(0, t); a.gain.linearRampToValueAtTime(0.18, t + 0.015); a.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(a).connect(ctx.destination); o.start(t); o.stop(t + dur + 0.02); t += dur * 0.75;
+  }
+}
+const SOUND = { up: [[587, 0.16], [880, 0.28]], down: [[660, 0.16], [440, 0.16], [330, 0.3]] };
+// Black screen with a line of text; video stays hidden until the next face is ready.
+function blackout(text) {
+  epoch++; clearPlayback();
+  g.fillStyle = "#000"; g.fillRect(0, 0, cv.width, cv.height);
+  $("voiceonly").style.display = "flex"; $("ovText").textContent = text;
+  if (!gate) setProgress(null);
+  $("capYou").textContent = $("capTutor").textContent = "";
+}
+
+function clearPlayback() {
+  frames.forEach(f => f.bmp && f.bmp.close && f.bmp.close());
+  frames = []; pushed = 0; played = 0; speaking = false;
+  playNode && playNode.port.postMessage({ clear: true });
+  $("stop").disabled = true;
+}
+
+function onBinary(buf) {
+  const dv = new DataView(buf), kind = dv.getUint8(0), tid = dv.getUint32(1, true), alen = dv.getUint32(9, true);
+  if (gate && kind !== 2) return;
+  if (kind === 3) {                                       // idle frame: show when the tutor is not speaking
+    const e = epoch;
+    if (!speaking && !frames.length) createImageBitmap(new Blob([buf.slice(13)], { type: "image/jpeg" })).then(b => e === epoch ? draw(b) : b.close());
+    return;
+  }
+  if (tid < minTurn) return;
+  if (!turnStat || turnStat.id !== tid) turnStat = { id: tid, tRecv: performance.now(), n: 0 };
+  turnStat.n++; turnStat.tLast = performance.now();
+  if (kind === 1) {
+    const f = { at: pushed, bmp: null }; frames.push(f);
+    createImageBitmap(new Blob([buf.slice(13 + alen)], { type: "image/jpeg" })).then(b => f.bmp = b);
+  }
+  const pcm = new Int16Array(buf.slice(13, 13 + alen)), fl = new Float32Array(pcm.length);
+  for (let i = 0; i < pcm.length; i++) fl[i] = pcm[i] / 32768;
+  pushed += fl.length; speaking = true; $("stop").disabled = false;
+  playNode.port.postMessage({ push: fl }, [fl.buffer]);
+}
+
+function draw(bmp) {
+  if (cv.width !== bmp.width || cv.height !== bmp.height) { cv.width = bmp.width; cv.height = bmp.height; cv.parentElement.style.aspectRatio = bmp.width + "/" + bmp.height; }
+  g.drawImage(bmp, 0, 0); bmp.close && bmp.close();
+  $("voiceonly").style.display = "none";
+  if (awaiting) { awaiting = false; tone(SOUND.up); }
+}
+function tick() {
+  let show = null;
+  // The audio clock counts samples handed to the sound card; they are heard a little later (more with
+  // Bluetooth). Hold the picture back by that much, plus the user's own correction, so lips match sound.
+  const delay = (ctx ? (ctx.outputLatency || ctx.baseLatency || 0) : 0) + (+$("sync").value || 0) / 1000;
+  const clock = speaking ? played - delay * srcRate : Infinity;
+  while (frames.length && frames[0].at <= clock && frames[0].bmp) { if (show) show.bmp.close(); show = frames.shift(); }
+  if (show) draw(show.bmp);
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+function showMarks(m, heard, genFps) {
+  const rows = [["Silence wait (end-of-speech detection)", silenceWait]];
+  const step = (label, a, b) => { if (m[b] !== undefined) rows.push([label, m[b] - (a ? (m[a] || 0) : 0)]); };
+  step("Speech recognition", null, "text");
+  step("Brain: first words", "text", "llm_first");
+  step("Brain: first sentence complete", "llm_first", "tts_req");
+  step("Voice: first audio", "tts_req", "tts_first");
+  if (m.frame_first !== undefined) step("Avatar: first frame", "tts_first", "frame_first");
+  if (heard !== undefined && m.sent !== undefined) rows.push(["Network + playback buffer", heard - m.sent]);
+  let html = rows.map(r => `<tr><td>${r[0]}</td><td>${Math.max(0, r[1]).toFixed(2)} s</td></tr>`).join("");
+  if (heard !== undefined) html += `<tr class="total"><td>You stop → tutor starts</td><td>${(heard + silenceWait).toFixed(2)} s</td></tr>`;
+  if (genFps) html += `<tr><td>Avatar speed</td><td>${genFps.toFixed(0)} frames/s</td></tr>`;
+  $("marks").innerHTML = html;
+}
+
+function onJson(m) {
+  if (m.type === "hello") {
+    srcRate = m.sr; fps = m.fps; playNode.port.postMessage({ rate: srcRate });
+    fillAll(m, m.cfg);
+    ["mute", "text"].forEach(i => $(i).disabled = false);
+  } else if (m.type === "status") status(m.text, m.text === "Ready");
+  else if (m.type === "progress") { if (m.done) { if (prog) prog.done = true; } else { if (m.i === 0) progShown = 0; setProgress(m); } }
+  else if (m.type === "switching") { if (!gate) { if (lastFace) tone(SOUND.down); blackout("Connecting to " + m.tutor + "…"); } gate = true; }
+  else if (m.type === "avatar") {
+    $("character").value = m.character || ""; showCharacters(); gate = false; lastFace = m.name + "/" + m.character;
+    if (m.name) awaiting = true; else { blackout(m.tutor + " (voice only)"); tone(SOUND.up); }
+  }
+  else if (m.type === "cfg") { for (const k of ["avatar", "character", "model", "lang"]) $(k).value = m.cfg[k]; showCharacters(); }
+  else if (m.type === "user") { $("capYou").textContent = m.text; $("capTutor").textContent = ""; logLine("u", m.text); }
+  else if (m.type === "tutor") { $("capTutor").textContent += (m.mood ? "" : "") + m.text + " "; logLine("t", m.text); }
+  else if (m.type === "aside") logLine("a", "(" + m.text + ")");
+  else if (m.type === "tool") logLine("tool", m.name);
+  else if (m.type === "call") {
+    liveId = m.id; liveMeta = { id: m.id, tutor: m.tutor, character: m.character, avatar: $("avatar").value, continues: m.continues, ts: Date.now() / 1000 };
+    $("log").replaceChildren(); $("chatOld").replaceChildren(); showCall(m.id);
+  }
+  else if (m.type === "flush") { minTurn = m.turn + 1; clearPlayback(); }
+  else if (m.type === "marks") { if (turnStat && turnStat.id === m.turn) turnStat.marks = m.marks; showMarks(m.marks); }
+  else if (m.type === "turn_end") {
+    playNode.port.postMessage({ end: true });   // also between the pieces of a reply: idle frames show during a tool
+    const s = turnStat;
+    if (!m.cont && s && s.id === m.turn) setTimeout(() => {
+      const heard = s.tPlay ? (m.marks.sent || 0) + (s.tPlay - s.tRecv) / 1000 + (ctx.outputLatency || 0) : undefined;
+      const span = (s.tLast - s.tRecv) / 1000, genFps = m.marks.frame_first !== undefined && span > 0.2 ? s.n / span : 0;
+      showMarks(m.marks, heard, genFps);
+      ws.send(JSON.stringify({ type: "played", marks: m.marks, heard, fps: genFps ? Math.round(genFps) : "" }));
+    }, 400);
+  }
+  else if (m.type === "notice") notice(m.text);
+  else if (m.type === "gpu_busy") {
+    notice(`The GPU is used by an LLM (${m.models.join(", ")}).`);
+    if (confirm(`The GPU is used by ${m.models.join(", ")}. Unload it and start the call?`)) ws.send(JSON.stringify({ type: "free_gpu", cfg: cfg() })); else endCall();
+  }
+  else if (m.type === "ended") { notice(m.text); endCall(); }
+}
+
+async function startCall(resume) {
+  notice(""); $("call").disabled = true; status("Connecting…"); gate = true; blackout("Calling…");
+  try { if (!ctx) await startAudio(); else await within(ctx.resume(), 3000, "sound could not be started").catch(() => {}); }
+  catch (e) { notice("Could not start the call: " + (e.name === "NotAllowedError" ? "the microphone is blocked for this page (allow it in the browser's site settings)" : e.message)); endCall(); return; }
+  $("ovSub").textContent = "Connecting to the server…";
+  ws = new WebSocket(wsUrl); ws.binaryType = "arraybuffer";
+  const opening = ws, noOpen = setTimeout(() => { if (ws === opening && !inCall) { notice("The server did not answer. Is this device connected to Tailscale?"); try { opening.close(); } catch (e) {} endCall(); } }, 10000);
+  ws.onerror = () => { if (ws === opening && !inCall) { clearTimeout(noOpen); notice("Could not connect to the server."); endCall(); } };
+  ws.onopen = () => { clearTimeout(noOpen); inCall = true; ws.send(JSON.stringify({ type: "start", cfg: cfg(), resume: resume || ($("cont").checked ? "last" : ""), nolog: NOLOG, nogreet: NOLOG, locale: navigator.language || "" })); $("call").textContent = "End call"; $("call").className = "danger"; $("call").disabled = false; };
+  ws.onmessage = e => typeof e.data === "string" ? onJson(JSON.parse(e.data)) : onBinary(e.data);
+  ws.onclose = () => { if (inCall) endCall(); };
+}
+function endCall() {
+  const was = inCall;
+  inCall = false; try { ws && ws.close(); } catch (e) {}
+  gate = true; awaiting = false; lastFace = ""; blackout(was ? "Call ended" : "Press “Start call”"); setProgress(null); if (was) tone(SOUND.down);
+  status("Not connected"); $("call").textContent = "Start call"; $("call").className = "primary"; $("call").disabled = false;
+  ["mute", "text", "stop"].forEach(i => $(i).disabled = true);
+  if (liveId) { const id = liveId; liveId = null; liveMeta = null; setTimeout(() => { if (viewId === id) viewId = id; loadCalls(); }, 600); }
+}
+function saved() { try { return Object.assign({ avatar: "flashhead" }, JSON.parse(localStorage.getItem("tutor.cfg") || "{}")); } catch (e) { return { avatar: "flashhead" }; } }
+function sendCfg() {
+  showCharacters(); const c = cfg();
+  // changing the face: go black at once so nothing of the old one is shown while the new one loads
+  if (inCall && lastFace && lastFace !== c.avatar + "/" + c.character) { tone(SOUND.down); gate = true; blackout("Connecting…"); lastFace = ""; } try { localStorage.setItem("tutor.cfg", JSON.stringify(c)); } catch (e) {} if (inCall) ws.send(JSON.stringify({ type: "config", cfg: c })); }
+
+try { $("sync").value = localStorage.getItem("tutor.sync") || 0; } catch (e) {}
+$("syncv").textContent = $("sync").value;
+$("sync").oninput = () => { $("syncv").textContent = $("sync").value; try { localStorage.setItem("tutor.sync", $("sync").value); } catch (e) {} };
+$("call").onclick = () => inCall ? endCall() : startCall();
+try { $("cont").checked = localStorage.getItem("tutor.cont") !== "0"; } catch (e) {}
+$("cont").onchange = () => { try { localStorage.setItem("tutor.cont", $("cont").checked ? "1" : "0"); } catch (e) {} };
+if (innerWidth > 860 && innerHeight > 560) $("setup").open = $("timing").open = true;
+showList(); if (location.hash.startsWith("#call=")) viewId = location.hash.slice(6); loadCalls();
+$("mute").onclick = () => { muted = !muted; $("mute").textContent = muted ? "Unmute mic" : "Mute mic"; if (inCall) ws.send(JSON.stringify({ type: "mute", on: muted })); };
+$("stop").onclick = () => inCall && ws.send(JSON.stringify({ type: "stop" }));
+$("text").onkeydown = e => { if (e.key === "Enter" && e.target.value.trim() && inCall) { ws.send(JSON.stringify({ type: "text", text: e.target.value })); e.target.value = ""; } };
+["avatar", "character", "model", "lang", "voice", "barge"].forEach(i => $(i).onchange = sendCfg);
+$("upload").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const r = await fetch(base + "/api/character?name=" + encodeURIComponent(f.name), { method: "PUT", body: f });
+  const j = await r.json(); if (!r.ok) return notice(j.error);
+  const i = await (await fetch(base + "/api/info")).json(); fillAll(i, Object.assign(cfg(), { character: j.name })); sendCfg();
+};
+</script>
+</body>
+</html>

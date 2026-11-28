@@ -1,0 +1,193 @@
+"""Call records: one JSON-lines file per call in logs/calls/, for the call list on the page, for
+continuing an earlier conversation, and for later analysis.
+
+Nothing here runs on the call's hot path: Log.add() only puts a dict on a queue; one background thread
+serialises and writes. Reading (list/thread/history) happens on HTTP requests and at call start.
+
+Line types (every line has "t" = seconds since the call started, and "type"):
+  start        ts (epoch), tutor, character, avatar, model, lang, voice, continues (id of the call it continues)
+  user         text; note = what Claude was told in addition (interruption context), typed = True if typed
+  tutor        text, lang, mood, seg (id of the spoken piece), filler = True for a server-made bridging phrase
+  aside        text the user said that did not interrupt ("mhm")
+  interrupt    heard = how much of the reply the user had heard
+  tool_call    id, name, input
+  tool_result  id, content, error
+  timing       marks (seconds after the end of the user's speech), fps
+  config       cfg (settings changed during the call)
+  error        text
+  end          dur (seconds)
+"""
+import json
+import os
+import queue
+import re
+import secrets
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DIR = os.path.join(ROOT, "logs", "calls")
+ID = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$")
+
+_q = queue.SimpleQueue()
+_summaries = {}          # id -> (mtime, size, summary)
+
+
+def _writer():
+    files = {}
+    while True:
+        path, obj = _q.get()
+        try:
+            if obj is None:
+                f = files.pop(path, None)
+                if f:
+                    f.close()
+                continue
+            f = files.get(path)
+            if f is None:
+                os.makedirs(DIR, exist_ok=True)
+                f = files[path] = open(path, "a", encoding="utf-8")
+            f.write(json.dumps(obj, ensure_ascii=False, default=str) + "\n")
+            f.flush()
+        except Exception as e:          # a full disk must not take the call down
+            print("calllog:", repr(e), flush=True)
+
+
+threading.Thread(target=_writer, name="calllog", daemon=True).start()
+
+
+def path_of(cid):
+    return os.path.join(DIR, cid + ".jsonl") if ID.match(cid or "") else None
+
+
+class Log:
+    def __init__(self, **meta):
+        self.id = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
+        self.path = path_of(self.id)
+        self.t0 = time.monotonic()
+        self.add("start", ts=round(time.time(), 1), **meta)
+
+    def add(self, kind, **kw):
+        _q.put((self.path, dict(t=round(time.monotonic() - self.t0, 2), type=kind, **kw)))
+
+    def close(self):
+        self.add("end", dur=round(time.monotonic() - self.t0, 1))
+        _q.put((self.path, None))
+
+
+def read(cid):
+    p = path_of(cid)
+    out = []
+    if p and os.path.exists(p):
+        with open(p, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    pass
+    return out
+
+
+def summary(cid):
+    p = path_of(cid)
+    try:
+        st = os.stat(p)
+    except (OSError, TypeError):
+        return None
+    hit = _summaries.get(cid)
+    if hit and hit[0] == st.st_mtime and hit[1] == st.st_size:
+        return hit[2]
+    ev = read(cid)
+    if not ev or ev[0].get("type") != "start":
+        return None
+    s = ev[0]
+    end = next((e for e in reversed(ev) if e["type"] == "end"), None)
+    said = [e for e in ev if e["type"] in ("user", "tutor")]
+    out = dict(id=cid, ts=s.get("ts"), tutor=s.get("tutor", ""), character=s.get("character", ""),
+               avatar=s.get("avatar", ""), model=s.get("model", ""), lang=s.get("lang", ""),
+               continues=s.get("continues") or "", dur=end["dur"] if end else ev[-1]["t"], open=end is None,
+               turns=sum(e["type"] == "user" for e in ev), tools=sum(e["type"] == "tool_call" for e in ev),
+               preview=(said[-1]["text"] if said else "")[:140])
+    _summaries[cid] = (st.st_mtime, st.st_size, out)
+    return out
+
+
+def listing(limit=300):
+    try:
+        ids = sorted((f[:-6] for f in os.listdir(DIR) if f.endswith(".jsonl")), reverse=True)
+    except OSError:
+        return []
+    out = [s for s in (summary(i) for i in ids[:limit]) if s]
+    return out
+
+
+def last_with(character):
+    """Id of the most recent call with this tutor in which the user said something ("" if none)."""
+    for c in listing():
+        if c["character"] == character and c["turns"]:
+            return c["id"]
+    return ""
+
+
+def chain(cid, depth=30):
+    """The call and the calls it continues, oldest first."""
+    ids = []
+    while cid and ID.match(cid) and cid not in ids and len(ids) < depth:
+        s = summary(cid)
+        if not s:
+            break
+        ids.append(cid)
+        cid = s["continues"]
+    return ids[::-1]
+
+
+def _text(content, limit):
+    if isinstance(content, list):
+        content = "\n".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in content)
+    content = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+    return content if len(content) <= limit else content[:limit] + " …"
+
+
+def thread(cid):
+    """What the page shows for a call: every call of the conversation with its spoken lines and tool use."""
+    out = []
+    for i in chain(cid):
+        items = []
+        for e in read(i):
+            k = e["type"]
+            if k in ("user", "tutor", "aside"):
+                items.append(dict(type=k, t=e["t"], text=e.get("text", "")))
+            elif k == "tool_call":
+                items.append(dict(type="tool", t=e["t"], id=e.get("id"), name=e.get("name", ""),
+                                  input=_text(e.get("input"), 400)))
+            elif k == "tool_result":
+                for it in reversed(items):
+                    if it["type"] == "tool" and it.get("id") == e.get("id"):
+                        it["result"], it["error"] = _text(e.get("content"), 600), bool(e.get("error"))
+                        break
+        out.append(dict(summary(i), items=items))
+    return out
+
+
+def history(cid, limit=60):
+    """[("u"|"a", text)] of the conversation, for the tutor's prompt when a call is continued."""
+    out = []
+    for i in chain(cid):
+        for e in read(i):
+            if e["type"] == "user":
+                out.append(("u", e.get("text", "")))
+            elif e["type"] == "tutor" and not e.get("filler"):
+                if out and out[-1][0] == "a":
+                    out[-1] = ("a", out[-1][1] + " " + e.get("text", ""))
+                else:
+                    out.append(("a", e.get("text", "")))
+    return out[-limit:]
+
+
+def delete(cid):
+    p = path_of(cid)
+    if p and os.path.exists(p):
+        os.unlink(p)
+        _summaries.pop(cid, None)
+        return True
+    return False

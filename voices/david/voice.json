@@ -1,0 +1,52 @@
+{
+  "id": "david",
+  "name": "David",
+  "gender": "male",
+  "age": 30,
+  "description": "A German man around thirty with a warm, natural, relaxed baritone voice; calm, grounded and conversational, serious but friendly, never enthusiastic or performative",
+  "aliases": [
+    "ryan",
+    "aiden",
+    "dylan",
+    "eric",
+    "uncle_fu"
+  ],
+  "refs": {
+    "en": {
+      "wav": "ref_en.wav",
+      "text": "Hi, I'm glad you're here. Today we'll take it step by step, and if anything is unclear, just ask me. There are no silly questions."
+    },
+    "de": {
+      "wav": "ref_de.wav",
+      "text": "Hallo, schön, dass du da bist. Heute gehen wir alles Schritt für Schritt durch, und wenn etwas unklar ist, frag mich einfach. Es gibt keine dummen Fragen."
+    }
+  },
+  "f0_hz": {
+    "de": 108.8,
+    "en": 93.7
+  },
+  "made": {
+    "design_model": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+    "preset": null,
+    "design_language": "de",
+    "instruct": "A German man around thirty with a warm, natural, relaxed baritone voice; calm, grounded and conversational, serious but friendly, never enthusiastic or performative. Muttersprachler, akzentfreies Hochdeutsch. Gesprächig und unaufgeregt, nicht gespielt: ruhiges, gleichmäßiges Tempo und eine entspannte, gleichbleibende Stimmlage.",
+    "design_seed": 1001,
+    "design_wer": 0.0,
+    "cloned_language": "en",
+    "clone_wer": 0.0,
+    "clone_clip": "clone_en_from_de1_5.wav",
+    "probe": {
+      "de": {
+        "f0_median_hz": 108.8,
+        "f0_spread_pct": 13.3,
+        "high_pct": 0.0
+      },
+      "en": {
+        "f0_median_hz": 93.7,
+        "f0_spread_pct": 12.5,
+        "high_pct": 0.0
+      }
+    },
+    "created": "2026-11-25 03:00"
+  }
+}
