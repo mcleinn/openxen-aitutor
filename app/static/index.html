@@ -9,7 +9,7 @@
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui, sans-serif; }
   main { max-width:1100px; margin:0 auto; padding:16px; display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:16px; }
-  @media (max-width:860px) and (orientation:portrait) { main { grid-template-columns:1fr; padding:10px; } }
+  @media (max-width:860px) and (orientation:portrait) { main { grid-template-columns:minmax(0,1fr); padding:10px; } }
   /* phone held sideways: picture left, everything else in a column that scrolls on its own */
   @media (max-height:560px) and (orientation:landscape) {
     main { grid-template-columns:minmax(0,1fr) minmax(270px,44%); padding:8px; gap:10px; height:100dvh; }
@@ -73,6 +73,13 @@
   .tool.err { color:var(--bad); } .tool pre { display:none; flex-basis:100%; margin:4px 0; white-space:pre-wrap; overflow-wrap:anywhere; font-size:11.5px; text-align:left; } .tool.openx pre { display:block; }
   .meter { height:4px; background:var(--line); border-radius:2px; overflow:hidden; margin-top:8px; } .meter i { display:block; height:100%; width:0; background:var(--ok); }
   #notice { color:var(--bad); min-height:1.2em; margin-top:8px; font-size:14px; }
+  /* panel hidden: the tutor as large as the window allows, controls below */
+  #panel { margin-left:auto; } #panel svg { width:18px; height:18px; vertical-align:-4px; }
+  body.wide main { max-width:none; grid-template-columns:minmax(0,1fr); height:100dvh; padding:10px; }
+  body.wide aside { display:none; }
+  body.wide main > section { display:flex; flex-direction:column; min-height:0; }
+  body.wide .stage { flex:1; min-height:0; max-height:none; aspect-ratio:auto !important; background:transparent; border-radius:0; }
+  body.wide .under, body.wide .meter { margin-top:6px; } body.wide #notice { margin-top:4px; min-height:0; }
 </style>
 </head>
 <body>
@@ -89,6 +96,7 @@
       <button id="mute" disabled>Mute mic</button>
       <button id="stop" disabled>Stop talking</button>
       <input type="text" id="text" placeholder="…or type a message and press Enter" disabled>
+      <button id="panel" title="Hide or show the side panel (key: P)"></button>
     </div>
     <div class="meter"><i id="level"></i></div>
     <div class="under"><span class="badge" id="status">Not connected</span>
@@ -522,6 +530,19 @@ try { $("sync").value = localStorage.getItem("tutor.sync") || 0; } catch (e) {}
 $("syncv").textContent = $("sync").value;
 $("sync").oninput = () => { $("syncv").textContent = $("sync").value; try { localStorage.setItem("tutor.sync", $("sync").value); } catch (e) {} };
 $("call").onclick = () => inCall ? endCall() : startCall();
+// side panel on/off (remembered per browser); P toggles it when not typing
+const PANEL_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>';
+function setWide(on) {
+  document.body.classList.toggle("wide", on);
+  $("panel").innerHTML = PANEL_ICON + (on ? " Show panel" : " Hide panel");
+  try { localStorage.setItem("tutor.wide", on ? "1" : "0"); } catch (e) {}
+}
+try { setWide(localStorage.getItem("tutor.wide") === "1"); } catch (e) { setWide(false); }
+$("panel").onclick = () => setWide(!document.body.classList.contains("wide"));
+document.addEventListener("keydown", e => {
+  if ((e.key === "p" || e.key === "P") && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName))
+    setWide(!document.body.classList.contains("wide"));
+});
 try { $("cont").checked = localStorage.getItem("tutor.cont") !== "0"; } catch (e) {}
 $("cont").onchange = () => { try { localStorage.setItem("tutor.cont", $("cont").checked ? "1" : "0"); } catch (e) {} };
 if (innerWidth > 860 && innerHeight > 560) $("setup").open = $("timing").open = true;
