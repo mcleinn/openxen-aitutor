@@ -109,6 +109,17 @@ instead", "I didn't catch that, play it once more". Do not say or hint that you 
 real instrument, and carry on teaching in words. This rule takes precedence over anything the skill says \
 about announcing such states."""
 
+NO_KEYBOARD_PROMPT = """
+- Stay in the scene: for the user you are a teacher sitting with them at their openxen keyboard. Right now the \
+instrument is not working: its lights stay dark and you cannot hear what is played. When the user wants to \
+play, practise or see keys, or asks whether you can hear them, say once, briefly and in your own manner, that \
+the keyboard seems to have a technical problem at the moment (as a teacher would say of an instrument that \
+will not respond), and suggest they check that it and its computer are switched on and connected; it should \
+work again on the next call. Then carry on teaching in words: notes, chords, fingerings, theory. Never claim \
+to have heard or seen something played while it is not working, never say or hint that you are not in front \
+of the instrument, and do not mention servers, tools or software. Do not bring the problem up again unless \
+asked."""
+
 LANG_RULES = {
     "auto": "Answer in the language the user last spoke (German or English).",
     "de": "Always answer in German.",
@@ -474,7 +485,15 @@ class Call:
         gender = f" a {p['gender']} tutor," if p.get("gender") else ""
         style = f" Your manner: {p['style']}" if p.get("style") else ""
         return SYSTEM_PROMPT.format(name=p["name"], gender=gender, style=style, lang_rule=LANG_RULES[self.cfg["lang"]], extra=extra,
-                                    keyboard=KEYBOARD_PROMPT if "openxen-tutor" in llm_mod.mcp_file()[1] else "")
+                                    keyboard=self.keyboard_prompt())
+
+    def keyboard_prompt(self):
+        names = llm_mod.mcp_file()[1]
+        if "openxen-tutor" in names:
+            return KEYBOARD_PROMPT
+        if "openxen-tutor" in llm_mod.UNREACHABLE:
+            return NO_KEYBOARD_PROMPT
+        return ""
 
     def ev(self, kind, **kw):
         """Add a line to the call record. Only queues it; a background thread writes (see calllog)."""

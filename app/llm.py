@@ -22,6 +22,7 @@ MCP_SERVERS = [n for n in os.environ.get("TUTOR_MCP_SERVERS", "openxen-tutor").s
 
 
 _reach = {}     # url -> (time checked, reachable)
+UNREACHABLE = []   # configured servers left out at the last mcp_file() because they did not answer
 
 
 def reachable(cfg, timeout=1.5, ttl=20):
@@ -59,7 +60,9 @@ def mcp_file():
                     break
     except Exception:
         pass
-    found = {n: c for n, c in found.items() if reachable(c)}
+    global UNREACHABLE
+    UNREACHABLE = sorted(n for n, c in found.items() if not reachable(c))
+    found = {n: c for n, c in found.items() if n not in UNREACHABLE}
     os.makedirs(CWD, exist_ok=True)
     path = os.path.join(CWD, "mcp.json")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
