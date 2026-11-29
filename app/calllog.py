@@ -14,8 +14,14 @@ Line types (every line has "t" = seconds since the call started, and "type"):
   tool_result  id, content, error
   timing       marks (seconds after the end of the user's speech), fps
   config       cfg (settings changed during the call)
+  mute         on = True when the user muted the microphone, False when they unmuted it
   error        text
   end          dur (seconds)
+
+Next to each record, <id>.mic.wav holds everything the microphone sent during the call (16 kHz mono,
+including while muted), so speech and instrument can be studied on real recordings; second s of the
+file is roughly t = s of the record. user/aside lines may carry conf (recogniser word confidence),
+music (the instrument was sounding) and audio (that utterance in logs/heard/).
 """
 import json
 import os
@@ -24,26 +30,67 @@ import re
 import secrets
 import threading
 import time
+import wave
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIR = os.path.join(ROOT, "logs", "calls")
 ID = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$")
 
+MIC_KEEP_BYTES = int(float(os.environ.get("TUTOR_MIC_KEEP_GB", "5")) * 1e9)   # all .mic.wav together
+MIC_MIN_FREE = 20e9          # no recording while the disk has less free space than this
+
 _q = queue.SimpleQueue()
+
+
+def _mic_room():
+    """Delete the oldest recordings beyond MIC_KEEP_BYTES; False if the disk is too full to record."""
+    try:
+        wavs = sorted((f for f in os.listdir(DIR) if f.endswith(".mic.wav")), reverse=True)
+        total = 0
+        for f in wavs:
+            p = os.path.join(DIR, f)
+            total += os.path.getsize(p)
+            if total > MIC_KEEP_BYTES:
+                os.unlink(p)
+        st = os.statvfs(DIR)
+        return st.f_bavail * st.f_frsize > MIC_MIN_FREE
+    except Exception as e:
+        print("calllog mic:", repr(e), flush=True)
+        return False
 _summaries = {}          # id -> (mtime, size, summary)
 
 
 def _writer():
-    files = {}
+    files, written, no_room = {}, {}, set()
     while True:
         path, obj = _q.get()
         try:
             if obj is None:
+                no_room.discard(path)
+                written.pop(path, None)
                 f = files.pop(path, None)
                 if f:
                     f.close()
                 continue
             f = files.get(path)
+            if isinstance(obj, bytes):              # microphone audio
+                if f is None:
+                    if path in no_room:
+                        continue
+                    os.makedirs(DIR, exist_ok=True)
+                    if not _mic_room():
+                        no_room.add(path)
+                        print("calllog: not recording the microphone, disk nearly full", flush=True)
+                        continue
+                    f = files[path] = wave.open(path, "wb")
+                    f.setnchannels(1), f.setsampwidth(2), f.setframerate(16000)
+                    written[path] = 0
+                f.writeframes(obj)                   # also keeps the header valid
+                written[path] += len(obj)
+                if written[path] % (32000 * 600) < len(obj) and not _mic_room():   # every ~10 min
+                    files.pop(path).close()
+                    no_room.add(path)
+                continue
             if f is None:
                 os.makedirs(DIR, exist_ok=True)
                 f = files[path] = open(path, "a", encoding="utf-8")
@@ -64,15 +111,21 @@ class Log:
     def __init__(self, **meta):
         self.id = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
         self.path = path_of(self.id)
+        self.mic = self.path[:-6] + ".mic.wav"
         self.t0 = time.monotonic()
         self.add("start", ts=round(time.time(), 1), **meta)
 
     def add(self, kind, **kw):
         _q.put((self.path, dict(t=round(time.monotonic() - self.t0, 2), type=kind, **kw)))
 
+    def audio(self, pcm16: bytes):
+        """Microphone audio as it arrives (written by the background thread)."""
+        _q.put((self.mic, bytes(pcm16)))
+
     def close(self):
         self.add("end", dur=round(time.monotonic() - self.t0, 1))
         _q.put((self.path, None))
+        _q.put((self.mic, None))
 
 
 def read(cid):
@@ -218,6 +271,11 @@ def delete(cid):
     p = path_of(cid)
     if p and os.path.exists(p):
         os.unlink(p)
+        heard = os.path.join(ROOT, "logs", "heard")
+        for f in [p[:-6] + ".mic.wav"] + [os.path.join(heard, f) for f in
+                                         (os.listdir(heard) if os.path.isdir(heard) else []) if f.startswith(cid + "-")]:
+            if os.path.exists(f):
+                os.unlink(f)
         _summaries.pop(cid, None)
         return True
     return False

@@ -76,6 +76,11 @@ browser ──WS──> app/server.py (FastAPI, one process)
 - **Call records**: `logs/calls/<id>.jsonl`, format documented at the top of `app/calllog.py`, written on a
   background thread. Resuming a call sends `resume: <id>`; `calllog.chain()` follows earlier continuations.
   Per-turn timings go to `logs/turns.csv`.
+- **Microphone recordings**: `logs/calls/<id>.mic.wav` holds the whole mic stream of a call, including while
+  muted, for tuning voice-vs-instrument detection. The total is capped (`TUTOR_MIC_KEEP_GB`, oldest deleted)
+  and recording stops below 20 GB free disk. Utterances heard while the instrument sounded also go to
+  `logs/heard/`; `user`/`aside` lines carry the recogniser's word confidence (`conf`). While the instrument
+  sounds (`Call.music()`), utterances are filtered by word count, confidence and whether the tutor just spoke.
 - **GPU rule "LLMs first"**: a call won't start while an Ollama model fills the GPU, ends if Ollama loads one
   (`watchdog`), and workers are released `TUTOR_IDLE_RELEASE_S` after a call.
 - Paths assume the checkout is at `/opt/tutor` (`TUTOR_ROOT`); settings come from `/opt/tutor/local.env`.

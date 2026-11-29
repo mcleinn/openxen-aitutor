@@ -58,6 +58,12 @@ class Models:
         with open_dict(dec):     # NeMo 2.6.1's CUDA-graph decoder doesn't match the installed cuda-python
             dec.strategy = "greedy_batch"
             dec.greedy.use_cuda_graph_decoder = False
+            # Per-word confidence (entropy of the decoder's choices), used to tell words from an instrument:
+            # music the recogniser turns into words gets low values. Does not change the text.
+            dec.confidence_cfg = {"preserve_frame_confidence": True, "preserve_token_confidence": True,
+                                  "preserve_word_confidence": True, "aggregation": "min",
+                                  "method_cfg": {"name": "entropy", "entropy_type": "tsallis", "alpha": 0.5,
+                                                 "entropy_norm": "exp"}}
         self.asr.change_decoding_strategy(dec)
         self.asr.eval()          # restore leaves training mode on: dropout + SpecAugment
         self.lock = threading.Lock()
@@ -70,22 +76,29 @@ class Models:
             pass
 
     def text(self, audio: np.ndarray) -> str:
+        return self.hear(audio)[0]
+
+    def hear(self, audio: np.ndarray):
+        """(text, confidence): confidence = mean word confidence 0..1, None if there are no words."""
         import torch
         with self.lock:
-            hyp = self.asr.transcribe([audio], batch_size=1, verbose=False)[0]
+            hyp = self.asr.transcribe([audio], batch_size=1, verbose=False, return_hypotheses=True)[0]
             # Utterances of many different lengths make PyTorch's allocator keep ever more GPU memory
             # (14 GB seen after an hour, 2026-11-25); the avatar and voice models need that room.
             if torch.cuda.memory_reserved() > 5 << 30:
                 torch.cuda.empty_cache()
         text = hyp.text if hasattr(hyp, "text") else hyp
-        return (text or "").strip() if isinstance(text, str) else ""
+        text = (text or "").strip() if isinstance(text, str) else ""
+        wc = [float(c) for c in (getattr(hyp, "word_confidence", None) or [])]
+        return text, (round(sum(wc) / len(wc), 3) if wc else None)
 
 
 class Listener(threading.Thread):
     """One per call. Feed mic PCM with put(); callbacks fire on this thread.
 
     on_speech()            speech has lasted BARGE_IN_S (use it to interrupt the tutor)
-    on_utterance(text, t_end, asr_s)   t_end = time.monotonic() when the VAD declared the end
+    on_utterance(text, t_end, asr_s, conf, audio)   t_end = time.monotonic() when the VAD declared the end,
+                           conf = Models.hear() confidence, audio = the utterance (float32, 16 kHz)
     """
 
     def __init__(self, models: Models, on_speech, on_utterance):
@@ -144,6 +157,6 @@ class Listener(threading.Thread):
                     if n < 0.25:
                         continue
                     t0 = time.monotonic()
-                    text = self.m.text(audio)
+                    text, conf = self.m.hear(audio)
                     if text:
-                        self.on_utterance(text, t_end, time.monotonic() - t0)
+                        self.on_utterance(text, t_end, time.monotonic() - t0, conf, audio)

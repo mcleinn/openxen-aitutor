@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+import wave
 
 import numpy as np
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -343,6 +344,17 @@ NOISE = set("mm mmm mhm hm hmm hmmm uh um oh ah äh ähm eh".split())
 # Short things the player says while the tutor waits for them to play, which must get through
 DONE_WORDS = set("done finished ready fertig weiter stop stopp next again nochmal help hilfe hello hallo".split())
 WAIT_TOOLS = {"listen", "run_exercise", "demo"}     # these wait for the player; silence is right, music is expected
+SOUND_TOOLS = {"drone", "rhythm", "play_along", "improvise"}   # keep sounding after the tool call has returned
+QUIET_ACTIONS = {"stop", "status", "patterns", "list", "calibrate"}
+# While the instrument sounds (a tool above runs, or one of WAIT_TOOLS waits for the player), the recogniser
+# turns piano and drone into words, sometimes whole sentences. Then, unless the tutor has just spoken (an answer
+# is expected), only a clear sentence counts: at least 3 words with mean word confidence MUSIC_MIN_CONF, or a
+# word from DONE_WORDS. Real speech measured 0.5-0.96 on whole sentences; very short words score low even
+# when right, hence the answer window. The audio of such utterances goes to logs/heard/ for tuning.
+MUSIC_MIN_CONF = float(os.environ.get("TUTOR_MUSIC_MIN_CONF", "0.4"))
+ANSWER_WINDOW_S = 10.0
+HEARD_DIR = os.path.join(LOG_DIR, "heard")
+HEARD_KEEP = 400
 FILLERS = {   # said when a tool keeps the tutor silent; first entry = first filler of a reply
     "en": {"": ["Let's see.", "One moment.", "Just a second."],
            "Skill": ["Let me have a look at the keyboard."], "keyboard_info": ["Let me have a look at the keyboard."],
@@ -438,6 +450,7 @@ class Call:
         self.turn = None
         self.live = {}                 # id -> Turn, until its last frame/audio has been sent
         self.tool = ""                 # tool Claude is running right now ("" = none)
+        self.sounding = set()          # SOUND_TOOLS started on the instrument and not stopped
         self.pose = ""
         self.tid = int(time.time() * 10) % (1 << 31)   # unique across calls: workers outlive a call and ignore finished turn ids
         self.history = []
@@ -456,6 +469,7 @@ class Call:
         self.plan, self.step_i, self.step_t = [], -1, 0.0
         self.ctl = asyncio.Lock()
         self.speaking_until = 0.0
+        self.info = {}                 # recogniser details of the utterance that starts the next turn
 
     # ---- outbound ----
     def js(self, **msg):
@@ -518,6 +532,14 @@ class Call:
     def on_tool(self, kind, tid, name, data, error):
         if kind == "call":
             self.ev("tool_call", id=tid, name=name, input=data)
+            short = name.rsplit("__", 1)[-1]
+            act = (data or {}).get("action", "") if isinstance(data, dict) else ""
+            if short == "stop":
+                self.sounding.clear()
+            elif short in SOUND_TOOLS and act == "stop":
+                self.sounding.discard(short)
+            elif short in SOUND_TOOLS and act not in QUIET_ACTIONS:
+                self.sounding.add(short)
         else:
             self.ev("tool_result", id=tid, content=data, error=error)
 
@@ -707,9 +729,13 @@ class Call:
             return self.last
         return None
 
+    def music(self):
+        """The instrument is (or may be) sounding: what the microphone hears may be piano, not the user."""
+        return self.tool in WAIT_TOOLS or bool(self.sounding)
+
     def on_speech(self):
         """The user has been talking for asr.BARGE_IN_S: a real interruption, not a cough or an "mhm"."""
-        if self.tool in WAIT_TOOLS:        # the player is playing; wait for a whole sentence (on_utterance)
+        if self.music():                   # may be the instrument; wait for a whole sentence (on_utterance)
             return
         if self.cfg["barge"] and self.speaking() is not None:
             log("barge-in")
@@ -728,20 +754,48 @@ class Call:
         self.ev("interrupt", heard=self.cut)
         self.cancel_turn()
 
-    def on_utterance(self, text, t_end, asr_s):
+    def save_heard(self, audio, text):
+        """Keep the audio of an utterance heard while the instrument sounded (logs/heard/, newest HEARD_KEEP)."""
+        if audio is None or not self.clog:
+            return ""
+        try:
+            os.makedirs(HEARD_DIR, exist_ok=True)
+            name = f"{self.clog.id}-{time.monotonic() - self.clog.t0:07.1f}.wav"
+            with wave.open(os.path.join(HEARD_DIR, name), "wb") as w:
+                w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+                w.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
+            old = sorted(os.listdir(HEARD_DIR))
+            for f in old[:max(0, len(old) - HEARD_KEEP)]:
+                os.unlink(os.path.join(HEARD_DIR, f))
+            return name
+        except Exception as e:
+            log("save heard:", e)
+            return ""
+
+    def on_utterance(self, text, t_end, asr_s, conf=None, audio=None):
         if self.closed:
             return
         words = re.findall(r"[a-zäöüß]{2,}", text.lower())
         if not words or all(w in NOISE for w in words):
             return                     # a sound the recogniser made a syllable of, not something said
-        if self.tool in WAIT_TOOLS and len(words) < 3 and not (set(words) & DONE_WORDS):
-            self.ev("aside", text=text)
-            self.js(type="aside", text=text)           # while the player plays, only a real sentence counts
-            return
+        info = {"conf": conf} if conf is not None else {}
+        if self.music():
+            info["music"] = True
+            if self.clog:
+                info["audio"] = self.save_heard(audio, text)
+            spoke = self.speaking() is not None or \
+                (self.last is not None and t_end - self.last.play_end() < ANSWER_WINDOW_S)
+            done = bool(set(words) & DONE_WORDS)
+            clear = len(words) >= 3 and (conf is None or conf >= MUSIC_MIN_CONF)
+            if not (done or clear or (spoke and self.tool not in WAIT_TOOLS)):
+                self.ev("aside", text=text, **info)
+                self.js(type="aside", text=text)       # probably the instrument; shown, not answered
+                return
+        self.info = info
         if self.speaking() is not None:
             # A short utterance while the tutor talks (longer ones already interrupted via on_speech).
             if not self.cfg["barge"] or is_backchannel(text):
-                self.ev("aside", text=text)
+                self.ev("aside", text=text, **info)
                 self.js(type="aside", text=text)       # heard, but the tutor keeps talking
                 return
             self.interrupt()
@@ -765,7 +819,8 @@ class Call:
         else:
             self.history.append(("u", text))
             self.js(type="user", turn=t.id, text=text)
-            self.ev("user", text=text, typed=typed, **({"note": t.prompt} if t.prompt != text else {}))
+            extra, self.info = self.info, {}
+            self.ev("user", text=text, typed=typed, **({"note": t.prompt} if t.prompt != text else {}), **extra)
         t.task = asyncio.create_task(self.run_turn(t))
 
     def cancel_turn(self):
@@ -1016,6 +1071,7 @@ class Call:
             self.log_turn(msg)
         elif kind == "mute" and self.listener:
             self.listener.muted = bool(msg.get("on"))
+            self.ev("mute", on=self.listener.muted)
 
     def log_turn(self, msg):
         marks = msg.get("marks") or {}
@@ -1124,10 +1180,12 @@ async def ws_endpoint(ws: WebSocket):
             if m["type"] == "websocket.disconnect":
                 break
             if m.get("bytes") is not None:
+                if call.clog and call.started:
+                    call.clog.audio(m["bytes"])           # the call's microphone recording (calllog)
                 if call.started and call.listener and not call.switching:
-                    call.listener.put(m["bytes"])
+                    call.listener.put(m["bytes"])     # ignored by the listener while muted
                     name = call.cfg["avatar"]
-                    if name and AVATARS[name]["listen"]:
+                    if name and AVATARS[name]["listen"] and not call.listener.muted:
                         hub.avatars[name].send({"op": "listen"}, m["bytes"])
                 continue
             msg = json.loads(m["text"])

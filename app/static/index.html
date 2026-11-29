@@ -339,7 +339,7 @@ async function startAudio() {
   capNode = new AudioWorkletNode(ctx, "capture");
   capNode.port.onmessage = e => {
     $("level").style.width = Math.min(100, e.data.rms * 400) + "%";
-    if (inCall && !muted && ws && ws.readyState === 1) ws.send(e.data.pcm);
+    if (inCall && ws && ws.readyState === 1) ws.send(e.data.pcm);   // also while muted: the server records it but does not listen
   };
   ctx.createMediaStreamSource(micStream).connect(capNode);
   playNode = new AudioWorkletNode(ctx, "player", { outputChannelCount: [1] });
