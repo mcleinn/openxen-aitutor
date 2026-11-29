@@ -441,6 +441,7 @@ class Call:
         self.pose = ""
         self.tid = int(time.time() * 10) % (1 << 31)   # unique across calls: workers outlive a call and ignore finished turn ids
         self.history = []
+        self.settings = []      # [(when, tool, input)] set up on the instrument in earlier calls
         self.sr = 24000
         self.closed = False
         self.switching = False
@@ -481,6 +482,20 @@ class Call:
             head = ("You are continuing an earlier call with this user; pick up naturally, without recapping "
                     "unless asked. The conversation so far:" if self.resume else "The conversation so far:")
             extra = "\n\n" + head + "\n" + lines
+        if self.settings:
+            rows = "\n".join(f"- {tool} ({when}): {json.dumps(inp, ensure_ascii=False)[:700]}"
+                             for when, tool, inp in self.settings)
+            extra += ("\n\nWhat you set up on the instrument in earlier calls, exactly (the last setting of each kind, "
+                      "most recent last; from your own record, so it is reliable):\n" + rows + "\n"
+                      "When the user wants to repeat or continue the same exercise, set it up again with exactly these "
+                      "settings (same notes in the same octaves and order, same pace and loudness) unless they ask for "
+                      "a change; a different exercise may need different settings. When asked what you used before, "
+                      "answer from this record. If the user remembers it differently, say plainly and kindly what the "
+                      "record shows; do not give in to a version it does not support, and do not invent one. "
+                      "Never read these settings out as they are written here; say them as a teacher would.")
+        if self.history or self.settings:
+            extra += time.strftime("\n\nIt is now %A, %d %b %Y, %H:%M (local time), so you can tell what \"last night\" "
+                                   "or \"yesterday\" refers to in the record above.")
         p = self.persona()
         gender = f" a {p['gender']} tutor," if p.get("gender") else ""
         style = f" Your manner: {p['style']}" if p.get("style") else ""
@@ -619,6 +634,7 @@ class Call:
             self.resume = calllog.last_with(self.cfg["character"])
         if self.resume:
             self.history = calllog.history(self.resume)
+            self.settings = calllog.settings(self.resume)
             if not self.history:
                 self.resume = ""
         if self.keep_log:

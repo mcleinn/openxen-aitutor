@@ -184,6 +184,36 @@ def history(cid, limit=60):
     return out[-limit:]
 
 
+# Tools whose input sets up something on the instrument (a drone, a click, lit keys, an exercise). Their exact
+# input from earlier calls goes into the tutor's prompt, so a repeated exercise can be set up exactly as before.
+SETTING_TOOLS = {"drone", "rhythm", "play_along", "improvise", "run_exercise", "demo", "set_lights", "play_piece"}
+NOT_SETTINGS = {"stop", "status", "patterns", "calibrate", "list"}
+
+
+def settings(cid, calls=4):
+    """[(when, tool, input)]: per call, the last input of each tool (and action), for the last `calls` calls of the
+    conversation that set anything up; oldest first. Per call, so a later experiment does not hide what an earlier
+    exercise used."""
+    out = []
+    for i in chain(cid):
+        ev = read(i)
+        t0 = ev[0].get("ts", 0) if ev else 0
+        last = {}
+        for e in ev:
+            if e["type"] != "tool_call":
+                continue
+            name = (e.get("name") or "").split("__")[-1]
+            inp = e.get("input") if isinstance(e.get("input"), dict) else {}
+            act = str(inp.get("action", ""))
+            if name not in SETTING_TOOLS or act in NOT_SETTINGS:
+                continue
+            last.pop((name, act), None)              # re-insert: keeps the order of last use
+            last[(name, act)] = (time.strftime("%d %b %H:%M", time.localtime(t0 + e["t"])), name, inp)
+        if last:
+            out.append(list(last.values()))
+    return [r for call in out[-calls:] for r in call]
+
+
 def delete(cid):
     p = path_of(cid)
     if p and os.path.exists(p):
