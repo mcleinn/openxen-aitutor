@@ -6,6 +6,9 @@ Fable: 0.6-2.0 s to the first word on a warm process). The conversation history 
 import asyncio
 import json
 import os
+import socket
+import time
+import urllib.parse
 import uuid
 
 MODELS = ["fable", "opus", "sonnet", "haiku"]
@@ -16,6 +19,29 @@ FLUSH = "\x00flush"          # ask() yields (FLUSH, tool name) when Claude start
 
 # MCP servers the brain may use, by the name they were added under with `claude mcp add` (any scope).
 MCP_SERVERS = [n for n in os.environ.get("TUTOR_MCP_SERVERS", "openxen-tutor").split(",") if n.strip()]
+
+
+_reach = {}     # url -> (time checked, reachable)
+
+
+def reachable(cfg, timeout=1.5, ttl=20):
+    """True unless a network MCP server does not accept connections. The CLI waits for every configured server
+    before it answers, so an unreachable one would leave the tutor silent; it is left out instead."""
+    url = cfg.get("url") if isinstance(cfg, dict) else None
+    if not url:
+        return True                         # stdio server: started by the CLI itself
+    hit = _reach.get(url)
+    if hit and time.monotonic() - hit[0] < ttl:
+        return hit[1]
+    u = urllib.parse.urlsplit(url)
+    try:
+        socket.create_connection((u.hostname, u.port or (443 if u.scheme == "https" else 80)), timeout).close()
+        ok = True
+    except OSError:
+        ok = False
+        print(f"MCP server {u.hostname}:{u.port} not reachable, the tutor runs without it", flush=True)
+    _reach[url] = (time.monotonic(), ok)
+    return ok
 
 
 def mcp_file():
@@ -33,6 +59,7 @@ def mcp_file():
                     break
     except Exception:
         pass
+    found = {n: c for n, c in found.items() if reachable(c)}
     os.makedirs(CWD, exist_ok=True)
     path = os.path.join(CWD, "mcp.json")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
