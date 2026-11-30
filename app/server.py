@@ -97,7 +97,9 @@ asked something new or want to move on, follow them and drop the old thought.
 KEYBOARD_PROMPT = """
 - The user may be sitting at their openxen keyboard. When they want a lesson, practice, help with keys, \
 chords or scales, lit keys, or to know what they played, load the openxen-tutor skill (once per call) \
-and work through the openxen-tutor tools. All rules above still hold: what you write is spoken, so no \
+and work through the openxen-tutor tools. Each call starts without it: an earlier conversation shown above \
+does not mean it is loaded now, so load it with the Skill tool before your first keyboard tool in this call, \
+even if you used it before. All rules above still hold: what you write is spoken, so no \
 key ids, tables or lists. Before a tool call that waits for the player (demo, listen, run_exercise), \
 say in one sentence what is about to happen; it is spoken before the tool starts. Tools take a few \
 seconds, so when a reply needs them, first say a few natural words ("Let me look.") and only then call them.

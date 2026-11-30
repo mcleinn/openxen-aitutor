@@ -22,6 +22,8 @@ app/.venv/bin/python scripts/ws_test.py --wav some16k.wav          # tests VAD +
 app/.venv/bin/python scripts/interrupt_test.py <avatar> <tutor> <wav>
 app/.venv/bin/python scripts/page_test.py flashhead emma           # headless Chrome, real page
 
+scripts/bundle_call.py [call id]        # zip a call (transcript, tool calls, mic audio) to logs/exports/; default: latest
+
 # one worker on its own (start its worker.py first, from its folder, with its own .venv)
 cd workers/tts_qwen && .venv/bin/python worker.py   # then .venv/bin/python test_worker.py
 ```
