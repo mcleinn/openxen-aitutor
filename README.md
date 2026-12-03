@@ -1,5 +1,12 @@
 # OpenXen AI Tutor
 
+**Related projects:**
+
+- [openxen](https://github.com/mcleinn/openxen): the keyboard itself (module hardware, firmware, layouts) and the tutor MCP server
+- [xentool](https://github.com/mcleinn/xentool): the program that plays it (and Exquis and Wooting controllers): notes, tuning, LEDs, and the API the tutor uses
+- [openxen-aitutor](https://github.com/mcleinn/openxen-aitutor): a video-call tutor that teaches at the keyboard through openxen's tutor (this repository)
+- [freexen](https://github.com/mcleinn/freexen): the predecessor, superseded by openxen + xentool; its case files are still useful
+
 An addition to the [OpenXen](https://github.com/mcleinn/openxen) project: a video-call tutor that teaches
 playing an isomorphic microtonal keyboard. You talk to a photorealistic tutor in English or German; the tutor
 works with the instrument while teaching.
