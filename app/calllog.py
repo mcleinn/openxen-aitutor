@@ -14,14 +14,16 @@ Line types (every line has "t" = seconds since the call started, and "type"):
   tool_result  id, content, error
   timing       marks (seconds after the end of the user's speech), fps
   config       cfg (settings changed during the call)
+  mic          the microphone recording (<id>.mic.wav) starts here
   mute         on = True when the user muted the microphone, False when they unmuted it
   error        text
   end          dur (seconds)
 
 Next to each record, <id>.mic.wav holds everything the microphone sent during the call (16 kHz mono,
-including while muted), so speech and instrument can be studied on real recordings; second s of the
-file is roughly t = s of the record. user/aside lines may carry conf (recogniser word confidence),
-music (the instrument was sounding) and audio (that utterance in logs/heard/).
+including while muted), so speech and instrument can be studied on real recordings; second 0 of the
+file is at the record's "mic" line (the call is set up before the microphone starts). user/aside lines may carry conf (recogniser word confidence),
+music (the instrument was sounding), ignored ("echo": the tutor's own voice; "unsure": low
+confidence while the tutor talked) and audio (that utterance in logs/heard/).
 """
 import json
 import os
@@ -112,6 +114,7 @@ class Log:
         self.id = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
         self.path = path_of(self.id)
         self.mic = self.path[:-6] + ".mic.wav"
+        self.mic_started = False
         self.t0 = time.monotonic()
         self.add("start", ts=round(time.time(), 1), **meta)
 
@@ -120,6 +123,9 @@ class Log:
 
     def audio(self, pcm16: bytes):
         """Microphone audio as it arrives (written by the background thread)."""
+        if not self.mic_started:            # where second 0 of <id>.mic.wav lies in the record
+            self.mic_started = True
+            self.add("mic", note="the microphone recording starts here")
         _q.put((self.mic, bytes(pcm16)))
 
     def close(self):

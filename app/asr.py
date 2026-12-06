@@ -96,7 +96,7 @@ class Models:
 class Listener(threading.Thread):
     """One per call. Feed mic PCM with put(); callbacks fire on this thread.
 
-    on_speech()            speech has lasted BARGE_IN_S (use it to interrupt the tutor)
+    on_speech(text, conf)  speech has lasted BARGE_IN_S and has words (use it to interrupt the tutor)
     on_utterance(text, t_end, asr_s, conf, audio)   t_end = time.monotonic() when the VAD declared the end,
                            conf = Models.hear() confidence, audio = the utterance (float32, 16 kHz)
     """
@@ -144,9 +144,10 @@ class Listener(threading.Thread):
                 if not announced and n >= check_at:
                     # Only words interrupt: an instrument, a cough or a chair is "speech" to the VAD but
                     # gives no text. Look again every 0.4 s while the sound goes on.
-                    if len(WORD.findall(self.m.text(np.concatenate(speech)))) >= 2:
+                    text, conf = self.m.hear(np.concatenate(speech))
+                    if len(WORD.findall(text)) >= 2:
                         announced = True
-                        self.on_speech()
+                        self.on_speech(text, conf)
                     else:
                         check_at = n + 0.4
                 if (ev and "end" in ev) or n >= MAX_UTTERANCE_S:

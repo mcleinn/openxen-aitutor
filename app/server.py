@@ -3,6 +3,7 @@
 One call at a time. See /opt/tutor/README.md and workers/protocol.py.
 """
 import asyncio
+import collections
 import csv
 import json
 import os
@@ -353,6 +354,16 @@ QUIET_ACTIONS = {"stop", "status", "patterns", "list", "calibrate"}
 # is expected), only a clear sentence counts: at least 3 words with mean word confidence MUSIC_MIN_CONF, or a
 # word from DONE_WORDS. Real speech measured 0.5-0.96 on whole sentences; very short words score low even
 # when right, hence the answer window. The audio of such utterances goes to logs/heard/ for tuning.
+# The tutor's own voice can come back through the user's microphone when the device's echo cancellation does
+# not catch it (seen on a Pixel phone, 6 Dec: whole tutor sentences recognised as the user, conf 0.0-0.27).
+# While the tutor talks, or just after, an utterance counts only if it is not mostly words the tutor just said
+# (ECHO_OVERLAP) and the recogniser is at least somewhat sure (TALK_MIN_CONF; real interruptions measured
+# 0.3-0.7), unless it is a short command (COMMAND_WORDS: "stop", "no", "wait" score low even when right).
+ECHO_WINDOW_S = 25.0
+ECHO_OVERLAP = 0.6
+TALK_MIN_CONF = float(os.environ.get("TUTOR_TALK_MIN_CONF", "0.15"))
+AFTER_TALK_S = 2.0
+COMMAND_WORDS = DONE_WORDS | set("no nein nicht wait warte moment halt".split())
 MUSIC_MIN_CONF = float(os.environ.get("TUTOR_MUSIC_MIN_CONF", "0.4"))
 ANSWER_WINDOW_S = 10.0
 HEARD_DIR = os.path.join(LOG_DIR, "heard")
@@ -453,6 +464,7 @@ class Call:
         self.live = {}                 # id -> Turn, until its last frame/audio has been sent
         self.tool = ""                 # tool Claude is running right now ("" = none)
         self.sounding = set()          # SOUND_TOOLS started on the instrument and not stopped
+        self.said_recent = collections.deque()   # (monotonic, sentence) the tutor sent to be spoken, for echo checks
         self.pose = ""
         self.tid = int(time.time() * 10) % (1 << 31)   # unique across calls: workers outlive a call and ignore finished turn ids
         self.history = []
@@ -669,7 +681,7 @@ class Call:
         await self.restart_llm()
         self.step_end()
         import asr
-        self.listener = asr.Listener(models, lambda: self.loop.call_soon_threadsafe(self.on_speech),
+        self.listener = asr.Listener(models, lambda *a: self.loop.call_soon_threadsafe(self.on_speech, *a),
                                      lambda *a: self.loop.call_soon_threadsafe(self.on_utterance, *a))
         self.listener.start()
         self.js(type="hello", sr=self.sr, fps=FPS, voices=info.get("voices", []), models=llm_mod.MODELS,
@@ -735,10 +747,36 @@ class Call:
         """The instrument is (or may be) sounding: what the microphone hears may be piano, not the user."""
         return self.tool in WAIT_TOOLS or bool(self.sounding)
 
-    def on_speech(self):
+    def echo_of_tutor(self, text):
+        """Mostly words the tutor itself said in the last ECHO_WINDOW_S: its own voice coming back."""
+        now = time.monotonic()
+        while self.said_recent and now - self.said_recent[0][0] > ECHO_WINDOW_S:
+            self.said_recent.popleft()
+        said = set(re.findall(r"[a-zäöüß']{2,}", " ".join(s for _, s in self.said_recent).lower()))
+        words = re.findall(r"[a-zäöüß']{2,}", text.lower())
+        if not words or not said:
+            return False
+        return sum(w in said for w in words) / len(words) >= ECHO_OVERLAP and not (set(words) & COMMAND_WORDS - said)
+
+    def doubtful_during_talk(self, text, conf, t_end=None):
+        """Heard while the tutor talks (or just after): its echo, or words the recogniser is unsure of."""
+        t = t_end if t_end is not None else time.monotonic()
+        talking = self.speaking() is not None or (self.last is not None and t - self.last.play_end() < AFTER_TALK_S)
+        if not talking:
+            return ""
+        if self.echo_of_tutor(text):
+            return "echo"
+        words = set(re.findall(r"[a-zäöüß]{2,}", text.lower()))
+        if conf is not None and conf < TALK_MIN_CONF and not (words & COMMAND_WORDS):
+            return "unsure"
+        return ""
+
+    def on_speech(self, text="", conf=None):
         """The user has been talking for asr.BARGE_IN_S: a real interruption, not a cough or an "mhm"."""
         if self.music():                   # may be the instrument; wait for a whole sentence (on_utterance)
             return
+        if self.doubtful_during_talk(text, conf):
+            return                         # judged again on the whole utterance (on_utterance)
         if self.cfg["barge"] and self.speaking() is not None:
             log("barge-in")
             self.interrupt()
@@ -781,6 +819,11 @@ class Call:
         if not words or all(w in NOISE for w in words):
             return                     # a sound the recogniser made a syllable of, not something said
         info = {"conf": conf} if conf is not None else {}
+        doubt = self.doubtful_during_talk(text, conf, t_end)
+        if doubt:
+            self.ev("aside", text=text, ignored=doubt, **info)
+            self.js(type="aside", text=text)       # the tutor's own voice, or too unsure to cut it off
+            return
         if self.music():
             info["music"] = True
             if self.clog:
@@ -789,7 +832,8 @@ class Call:
                 (self.last is not None and t_end - self.last.play_end() < ANSWER_WINDOW_S)
             done = bool(set(words) & DONE_WORDS)
             clear = len(words) >= 3 and (conf is None or conf >= MUSIC_MIN_CONF)
-            if not (done or clear or (spoke and self.tool not in WAIT_TOOLS)):
+            answer = spoke and self.tool not in WAIT_TOOLS and (conf is None or conf >= TALK_MIN_CONF)
+            if not (done or clear or answer):
                 self.ev("aside", text=text, **info)
                 self.js(type="aside", text=text)       # probably the instrument; shown, not answered
                 return
@@ -851,6 +895,7 @@ class Call:
         t.seq_sent += 1
         t.mark("tts_req")
         t.reply = (t.reply + " " + sentence).strip()
+        self.said_recent.append((time.monotonic(), sentence))
         self.js(type="tutor", turn=t.id, text=sentence, mood=mood or "")
         self.ev("tutor", text=sentence, lang=lang, mood=mood or "", seg=t.id, **({"filler": True} if filler else {}))
         spoken = sentence.replace("!", ".")   # calmer delivery
