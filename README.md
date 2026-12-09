@@ -67,6 +67,7 @@ Optional parts:
   finds both at the start of each call; nothing has to be configured here.
 - **Settings** go into `/opt/tutor/local.env` (not in git), one `NAME=value` per line: `TUTOR_PORT` (8792),
   `TUTOR_MCP_SERVERS` (names of MCP servers from your Claude Code configuration the tutor may use),
+  `TUTOR_MCP_FALLBACK` (`name=url`: a second address of a server, used when its own does not answer),
   `TUTOR_IDLE_RELEASE_S` (300), `TUTOR_NEED_VRAM_MB` (14000), `TUTOR_PARAKEET` (a local `.nemo` file).
 - **Pictures of tutors:** `characters/` has two generated portraits (Emma, Kenji). Add your own image there or
   upload one on the page; `characters/personas.json` assigns names, voices and a speaking style.

@@ -68,7 +68,7 @@ browser ──WS──> app/server.py (FastAPI, one process)
 - **Brain** (`app/llm.py`): the CLI runs with only the `Skill` tool plus the MCP servers named in
   `TUTOR_MCP_SERVERS` (default `openxen-tutor`), copied from `~/.claude.json` into `run/llm/mcp.json` at call
   start. The CLI waits for every configured MCP server before answering, so `mcp_file()` leaves out servers that
-  do not accept a TCP connection (`UNREACHABLE`); `Call.keyboard_prompt()` then switches to
+  do not accept a TCP connection (`UNREACHABLE`), after trying a second address from `TUTOR_MCP_FALLBACK`; `Call.keyboard_prompt()` then switches to
   `NO_KEYBOARD_PROMPT`, in which the tutor stays in the scene and says the instrument has a technical problem.
   Teaching behaviour lives in the skill (`~/.claude/skills/openxen-tutor/SKILL.md`), not in this code.
 - **System prompt** is assembled per call in `Call.system_prompt()`: `SYSTEM_PROMPT` + persona from

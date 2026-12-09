@@ -19,6 +19,9 @@ FLUSH = "\x00flush"          # ask() yields (FLUSH, tool name) when Claude start
 
 # MCP servers the brain may use, by the name they were added under with `claude mcp add` (any scope).
 MCP_SERVERS = [n for n in os.environ.get("TUTOR_MCP_SERVERS", "openxen-tutor").split(",") if n.strip()]
+# Second address of a server, used when its own does not answer (e.g. the LAN address, with Tailscale as the
+# backup when the instrument is somewhere else): TUTOR_MCP_FALLBACK="name=url,name2=url2".
+MCP_FALLBACK = dict(x.split("=", 1) for x in os.environ.get("TUTOR_MCP_FALLBACK", "").split(",") if "=" in x)
 
 
 _reach = {}     # url -> (time checked, reachable)
@@ -60,6 +63,12 @@ def mcp_file():
                     break
     except Exception:
         pass
+    for n, c in list(found.items()):
+        alt = MCP_FALLBACK.get(n)
+        if alt and isinstance(c, dict) and c.get("url") and not reachable(c) and reachable({**c, "url": alt}):
+            own = c.get("url")
+            print(f"MCP server {n}: {own} not reachable, using {alt}", flush=True)
+            found[n] = {**c, "url": alt}
     global UNREACHABLE
     UNREACHABLE = sorted(n for n, c in found.items() if not reachable(c))
     found = {n: c for n, c in found.items() if n not in UNREACHABLE}
