@@ -69,6 +69,13 @@ class Models:
         self.lock = threading.Lock()
         self.load_vad = load_silero_vad
         self.text(np.zeros(SR, dtype=np.float32))    # warm-up
+        try:                     # tells the user's voice from the instrument (voiceprint.py)
+            from voiceprint import Voiceprint
+            self.voice = Voiceprint()
+            self.voice.embed(np.zeros(SR, dtype=np.float32))
+        except Exception as e:
+            print("voiceprint unavailable:", repr(e), flush=True)
+            self.voice = None
         gc.collect()
         try:
             ctypes.CDLL("libc.so.6").malloc_trim(0)
@@ -97,11 +104,15 @@ class Listener(threading.Thread):
     """One per call. Feed mic PCM with put(); callbacks fire on this thread.
 
     on_speech(text, conf)  speech has lasted BARGE_IN_S and has words (use it to interrupt the tutor)
-    on_utterance(text, t_end, asr_s, conf, audio)   t_end = time.monotonic() when the VAD declared the end,
-                           conf = Models.hear() confidence, audio = the utterance (float32, 16 kHz)
+    on_utterance(text, t_end, asr_s, conf, audio, voice)   t_end = time.monotonic() when the VAD declared the end,
+                           conf = Models.hear() confidence, audio = the utterance (float32, 16 kHz),
+                           voice = similarity to the user's voiceprint (None: cannot judge)
+    filtering()            true while the instrument sounds: VAD and recogniser then get the stream with
+                           steady tones (the drone) removed (tonefilter.py); the filter always runs so it
+                           knows the drone from before
     """
 
-    def __init__(self, models: Models, on_speech, on_utterance):
+    def __init__(self, models: Models, on_speech, on_utterance, filtering=lambda: False):
         super().__init__(daemon=True)
         from silero_vad import VADIterator
         self.m, self.on_speech, self.on_utterance = models, on_speech, on_utterance
@@ -109,6 +120,10 @@ class Listener(threading.Thread):
                                min_silence_duration_ms=MIN_SILENCE_MS, speech_pad_ms=100)
         self.q = queue.Queue()
         self.muted = False
+        self.filtering = filtering
+        from tonefilter import ToneFilter
+        self.tf = ToneFilter()
+        self.pos = 0             # samples received, for tests that replay a recording
 
     def put(self, pcm16: bytes):
         self.q.put(pcm16)
@@ -125,11 +140,14 @@ class Listener(threading.Thread):
             item = self.q.get()
             if item is None:
                 return
+            x = np.frombuffer(item, dtype=np.int16).astype(np.float32) / 32768.0
+            self.pos += len(x)
+            y = self.tf.process(x)
             if self.muted:
                 speech, announced, buf = None, False, buf[:0]
                 self.vad.reset_states()
                 continue
-            buf = np.concatenate([buf, np.frombuffer(item, dtype=np.int16).astype(np.float32) / 32768.0])
+            buf = np.concatenate([buf, y if self.filtering() else x])
             while len(buf) >= FRAME:
                 frame, buf = buf[:FRAME], buf[FRAME:]
                 ev = self.vad(torch.from_numpy(frame))
@@ -160,4 +178,10 @@ class Listener(threading.Thread):
                     t0 = time.monotonic()
                     text, conf = self.m.hear(audio)
                     if text:
-                        self.on_utterance(text, t_end, time.monotonic() - t0, conf, audio)
+                        voice = None
+                        if self.m.voice is not None:
+                            try:
+                                voice = self.m.voice.score(audio)
+                            except Exception as e:
+                                print("voiceprint:", repr(e), flush=True)
+                        self.on_utterance(text, t_end, time.monotonic() - t0, conf, audio, voice)

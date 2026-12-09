@@ -9,6 +9,7 @@ import os
 import socket
 import time
 import urllib.parse
+import urllib.request
 import uuid
 
 MODELS = ["fable", "opus", "sonnet", "haiku"]
@@ -78,6 +79,49 @@ def mcp_file():
     with os.fdopen(fd, "w") as f:
         json.dump({"mcpServers": found}, f)
     return path, sorted(found)
+
+
+def mcp_tool(name, args, server="openxen-tutor", timeout=6.0):
+    """Call one tool of a configured MCP server directly (no brain involved), e.g. to see at call start what
+    the instrument is doing. Uses run/llm/mcp.json as written by mcp_file(). Returns the result (parsed JSON
+    when it is JSON) or None when the server is missing, unreachable or answers with an error."""
+    try:
+        with open(os.path.join(CWD, "mcp.json")) as f:
+            cfg = json.load(f)["mcpServers"][server]
+    except Exception:
+        return None
+    sid = [None]
+
+    def post(body):
+        h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+             **(cfg.get("headers") or {})}
+        if sid[0]:
+            h["Mcp-Session-Id"] = sid[0]
+        r = urllib.request.urlopen(urllib.request.Request(cfg["url"], json.dumps(body).encode(), h), timeout=timeout)
+        sid[0] = r.headers.get("Mcp-Session-Id") or sid[0]
+        b = r.read().decode()
+        if not b.strip():
+            return None
+        if not b.lstrip().startswith("{"):
+            b = [l[6:] for l in b.splitlines() if l.startswith("data: ")][-1]
+        return json.loads(b)
+
+    try:
+        post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "tutor", "version": "1"}}})
+        post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        r = post({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": name, "arguments": args}})
+        res = (r or {}).get("result") or {}
+        if res.get("isError"):
+            return None
+        txt = (res.get("content") or [{}])[0].get("text", "")
+        try:
+            v = json.loads(txt)
+            return json.loads(v["result"]) if isinstance(v, dict) and isinstance(v.get("result"), str) else v
+        except ValueError:
+            return txt
+    except Exception:
+        return None
 
 
 class Claude:

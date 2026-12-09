@@ -258,7 +258,10 @@ function renderThread(box, thread) {
   box.replaceChildren();
   for (const c of thread) {
     const sep = document.createElement("div"); sep.className = "sep"; sep.innerHTML = kindIcon(c) + esc(c.tutor) + " · " + fmtWhen(c.ts) + " · " + fmtDur(c.dur); box.append(sep);
-    for (const it of c.items) it.type === "tool" ? toolChip(box, it) : bubble(box, it.type === "user" ? "u" : it.type === "aside" ? "aside" : "t", it.type === "aside" ? "(" + it.text + ")" : it.text);
+    for (const it of c.items) {
+      if (it.type === "aside") continue;   // heard but not taken as input: kept in the record, not shown
+      it.type === "tool" ? toolChip(box, it) : bubble(box, it.type === "user" ? "u" : "t", it.text);
+    }
   }
 }
 async function showCall(id) {
@@ -279,7 +282,7 @@ function continueCall(id) {
   if (inCall) { notice("End the current call first."); return; }
   const c = calls.find(x => x.id === id); if (!c) return;
   const pick = (sel, v) => { const o = [...sel.options].find(o => o.value === v && !o.disabled); if (o) sel.value = v; };
-  pick($("avatar"), c.avatar); showCharacters(); pick($("character"), c.character);
+  pick($("avatar"), c.avatar); showCharacters(); pick($("character"), c.character); sendCfg();
   window.scrollTo({ top: 0, behavior: "smooth" }); startCall(id);
 }
 $("calls").addEventListener("click", e => {
@@ -313,7 +316,17 @@ function showCharacters() {
   const auto = $("voice").options[0];
   if (auto && auto.value === "") auto.textContent = "Match tutor" + (cur && cur.dataset.voice ? " (" + cur.dataset.voice + ")" : "");
 }
-fetch(base + "/api/info").then(r => r.json()).then(i => fillAll(i, saved())).catch(() => notice("Could not load the settings from the server."));
+// A browser that has saved nothing yet (a new phone) starts with the tutor of the most recent real call.
+async function startCfg() {
+  let has = false; try { has = !!localStorage.getItem("tutor.cfg"); } catch (e) {}
+  if (has) return saved();
+  try {
+    const last = (await (await fetch(base + "/api/calls")).json()).find(c => c.turns > 0 && c.character);
+    if (last) return Object.assign(saved(), { avatar: last.avatar || "", character: last.character });
+  } catch (e) {}
+  return saved();
+}
+fetch(base + "/api/info").then(r => r.json()).then(async i => fillAll(i, await startCfg())).catch(() => notice("Could not load the settings from the server."));
 
 // Each start-up step has a time limit and says on screen what it is waiting for, so a phone that
 // hangs on one of them (microphone prompt, audio start) shows where instead of a bare "Calling…".
@@ -474,7 +487,7 @@ function onJson(m) {
   else if (m.type === "cfg") { for (const k of ["avatar", "character", "model", "lang"]) $(k).value = m.cfg[k]; showCharacters(); }
   else if (m.type === "user") { $("capYou").textContent = m.text; $("capTutor").textContent = ""; logLine("u", m.text); }
   else if (m.type === "tutor") { $("capTutor").textContent += (m.mood ? "" : "") + m.text + " "; logLine("t", m.text); }
-  else if (m.type === "aside") logLine("a", "(" + m.text + ")");
+  else if (m.type === "aside") {}   // heard but not taken as input (noise, echo, "mhm"): not shown
   else if (m.type === "tool") logLine("tool", m.name);
   else if (m.type === "call") {
     liveId = m.id; liveMeta = { id: m.id, tutor: m.tutor, character: m.character, avatar: $("avatar").value, continues: m.continues, ts: Date.now() / 1000 };
@@ -508,7 +521,7 @@ async function startCall(resume) {
   ws = new WebSocket(wsUrl); ws.binaryType = "arraybuffer";
   const opening = ws, noOpen = setTimeout(() => { if (ws === opening && !inCall) { notice("The server did not answer. Is this device connected to Tailscale?"); try { opening.close(); } catch (e) {} endCall(); } }, 10000);
   ws.onerror = () => { if (ws === opening && !inCall) { clearTimeout(noOpen); notice("Could not connect to the server."); endCall(); } };
-  ws.onopen = () => { clearTimeout(noOpen); inCall = true; ws.send(JSON.stringify({ type: "start", cfg: cfg(), resume: resume || ($("cont").checked ? "last" : ""), nolog: NOLOG, nogreet: NOLOG, locale: navigator.language || "" })); $("call").textContent = "End call"; $("call").className = "danger"; $("call").disabled = false; };
+  ws.onopen = () => { clearTimeout(noOpen); inCall = true; ws.send(JSON.stringify({ type: "start", cfg: cfg(), resume: resume || ($("cont").checked ? "last" : ""), muted, nolog: NOLOG, nogreet: NOLOG, locale: navigator.language || "" })); $("call").textContent = "End call"; $("call").className = "danger"; $("call").disabled = false; };
   ws.onmessage = e => typeof e.data === "string" ? onJson(JSON.parse(e.data)) : onBinary(e.data);
   ws.onclose = () => { if (inCall) endCall(); };
 }

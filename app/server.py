@@ -360,11 +360,17 @@ QUIET_ACTIONS = {"stop", "status", "patterns", "list", "calibrate"}
 # (ECHO_OVERLAP) and the recogniser is at least somewhat sure (TALK_MIN_CONF; real interruptions measured
 # 0.3-0.7), unless it is a short command (COMMAND_WORDS: "stop", "no", "wait" score low even when right).
 ECHO_WINDOW_S = 25.0
-ECHO_OVERLAP = 0.6
+ECHO_OVERLAP = 0.5        # share of the utterance's word pairs found in what the tutor said
 TALK_MIN_CONF = float(os.environ.get("TUTOR_TALK_MIN_CONF", "0.15"))
-AFTER_TALK_S = 2.0
+AFTER_TALK_S = 1.0       # the phone may lag a little behind the server's estimate; longer swallows quick replies
 COMMAND_WORDS = DONE_WORDS | set("no nein nicht wait warte moment halt".split())
 MUSIC_MIN_CONF = float(os.environ.get("TUTOR_MUSIC_MIN_CONF", "0.4"))
+# The voiceprint (voiceprint.py) decides wherever it can judge (utterances of a second or more, once the
+# profile is learnt): at VOICE_MIN or above it is the user, whatever the confidence or the overlap with the
+# tutor's words; below it, while the instrument sounds, it is not. The rules above remain for what it cannot
+# judge (short words, no profile yet). LEARN_MIN_CONF: utterances clear enough to teach the profile.
+VOICE_MIN = float(os.environ.get("TUTOR_VOICE_MIN", "0.3"))
+LEARN_MIN_CONF = 0.5
 ANSWER_WINDOW_S = 10.0
 HEARD_DIR = os.path.join(LOG_DIR, "heard")
 HEARD_KEEP = 400
@@ -684,9 +690,14 @@ class Call:
         self.step_begin(1)
         await self.restart_llm()
         self.step_end()
+        await self.check_instrument()
         import asr
         self.listener = asr.Listener(models, lambda *a: self.loop.call_soon_threadsafe(self.on_speech, *a),
-                                     lambda *a: self.loop.call_soon_threadsafe(self.on_utterance, *a))
+                                     lambda *a: self.loop.call_soon_threadsafe(self.on_utterance, *a),
+                                     filtering=self.music)
+        self.listener.muted = getattr(self, "start_muted", False)
+        if self.listener.muted:
+            self.ev("mute", on=True)
         self.listener.start()
         self.js(type="hello", sr=self.sr, fps=FPS, voices=info.get("voices", []), models=llm_mod.MODELS,
                 avatars=[dict(id=k, label=v["label"], installed=hub.avatars[k].installed, needs=v["needs"], why=v.get("why", ""))
@@ -698,6 +709,20 @@ class Call:
         await self.apply_avatar(step=2 if av else None)
         self.greet()
         return True
+
+    async def check_instrument(self):
+        """A drone can still be sounding from an earlier call (it runs until stopped). Then the microphone hears it
+        from the first second: filter as while the instrument sounds, and let the tutor know."""
+        self.leftover = ""
+        if "openxen-tutor" in llm_mod.UNREACHABLE:
+            return
+        st = await asyncio.get_running_loop().run_in_executor(None, llm_mod.mcp_tool, "drone", {"action": "status"})
+        if isinstance(st, dict) and st.get("drone") == "sounding":
+            self.sounding.add("drone")
+            self.ev("instrument", sounding="drone", strings=st.get("strings"))
+            self.leftover = (" A drone is still sounding on the instrument from before (" +
+                             ", ".join(st.get("strings") or []) + "); mention it in a few words and ask whether to "
+                             "keep it or switch it off.")
 
     def greet(self):
         """The tutor speaks first when a call connects (or a new tutor comes on), as the person called would."""
@@ -713,7 +738,8 @@ class Call:
         else:
             what = "Greet them and open the conversation, in one or two short sentences."
         self.start_turn("", time.monotonic(), 0.0, hidden=f"[The video call has just connected and the user has not "
-                        f"said anything yet. You speak first, in your own manner. {what}{lang} Do not mention this note.]")
+                        f"said anything yet. You speak first, in your own manner. {what}{getattr(self, 'leftover', '')}{lang} "
+                        f"Do not mention this note.]")
 
     async def configure(self, new):
         old = dict(self.cfg)
@@ -751,29 +777,49 @@ class Call:
         """The instrument is (or may be) sounding: what the microphone hears may be piano, not the user."""
         return self.tool in WAIT_TOOLS or bool(self.sounding)
 
-    def echo_of_tutor(self, text):
+    def echo_of_tutor(self, text, overlap=ECHO_OVERLAP):
         """Mostly words the tutor itself said in the last ECHO_WINDOW_S: its own voice coming back."""
         now = time.monotonic()
         while self.said_recent and now - self.said_recent[0][0] > ECHO_WINDOW_S:
             self.said_recent.popleft()
-        said = set(re.findall(r"[a-zäöüß']{2,}", " ".join(s for _, s in self.said_recent).lower()))
+        said_words = re.findall(r"[a-zäöüß']{2,}", " ".join(s for _, s in self.said_recent).lower())
         words = re.findall(r"[a-zäöüß']{2,}", text.lower())
-        if not words or not said:
+        if not words or not said_words:
             return False
-        return sum(w in said for w in words) / len(words) >= ECHO_OVERLAP and not (set(words) & COMMAND_WORDS - said)
+        if set(words) & COMMAND_WORDS - set(said_words):
+            return False
+        if len(words) == 1:
+            return words[0] in said_words and words[0] not in COMMAND_WORDS
+        # Echo repeats the tutor's phrases, so compare word pairs: single common words ("the", "off", "sound")
+        # matched "Please switch off the sound" to a tutor sentence about "the sound on the line".
+        said_pairs = set(zip(said_words, said_words[1:]))
+        pairs = list(zip(words, words[1:]))
+        return sum(p in said_pairs for p in pairs) / len(pairs) >= overlap
 
     def doubtful_during_talk(self, text, conf, t_end=None):
         """Heard while the tutor talks (or just after): its echo, or words the recogniser is unsure of."""
+        if self.echo_of_tutor(text):       # also after the estimated end: the phone may lag behind
+            return "echo"
         t = t_end if t_end is not None else time.monotonic()
         talking = self.speaking() is not None or (self.last is not None and t - self.last.play_end() < AFTER_TALK_S)
         if not talking:
             return ""
-        if self.echo_of_tutor(text):
-            return "echo"
         words = set(re.findall(r"[a-zäöüß]{2,}", text.lower()))
         if conf is not None and conf < TALK_MIN_CONF and not (words & COMMAND_WORDS):
             return "unsure"
         return ""
+
+    def maybe_learn(self, audio, text, words, conf, t_end):
+        """Teach the voiceprint from an utterance that is surely the user: clear, several words, nothing else
+        sounding (no instrument, the tutor not talking) and not words the tutor said (its echo can be clear)."""
+        vp = getattr(hub.models, "voice", None) if hub.models else None
+        if vp is None or audio is None or self.music() or conf is None or conf < LEARN_MIN_CONF or len(words) < 3:
+            return
+        if self.speaking() is not None or (self.last is not None and t_end - self.last.play_end() < 2.0):
+            return
+        if self.echo_of_tutor(text, overlap=0.2):     # stricter than for answering: a wrong profile lasts
+            return
+        self.loop.run_in_executor(None, vp.learn, audio)
 
     def on_speech(self, text="", conf=None):
         """The user has been talking for asr.BARGE_IN_S: a real interruption, not a cough or an "mhm"."""
@@ -816,14 +862,17 @@ class Call:
             log("save heard:", e)
             return ""
 
-    def on_utterance(self, text, t_end, asr_s, conf=None, audio=None):
+    def on_utterance(self, text, t_end, asr_s, conf=None, audio=None, voice=None):
         if self.closed:
             return
         words = re.findall(r"[a-zäöüß]{2,}", text.lower())
         if not words or all(w in NOISE for w in words):
             return                     # a sound the recogniser made a syllable of, not something said
         info = {"conf": conf} if conf is not None else {}
-        doubt = self.doubtful_during_talk(text, conf, t_end)
+        if voice is not None:
+            info["voice"] = round(voice, 3)
+        you = voice is not None and voice >= VOICE_MIN
+        doubt = "" if you else self.doubtful_during_talk(text, conf, t_end)
         if doubt:
             self.ev("aside", text=text, ignored=doubt, **info)
             self.js(type="aside", text=text)       # the tutor's own voice, or too unsure to cut it off
@@ -835,13 +884,18 @@ class Call:
             spoke = self.speaking() is not None or \
                 (self.last is not None and t_end - self.last.play_end() < ANSWER_WINDOW_S)
             done = bool(set(words) & DONE_WORDS)
-            clear = len(words) >= 3 and (conf is None or conf >= MUSIC_MIN_CONF)
-            answer = spoke and self.tool not in WAIT_TOOLS and (conf is None or conf >= TALK_MIN_CONF)
-            if not (done or clear or answer):
+            if voice is not None:          # the voiceprint can judge: it decides ("stop" etc. need less)
+                ok = you or (done and voice >= VOICE_MIN / 2)
+            else:
+                clear = len(words) >= 3 and (conf is None or conf >= MUSIC_MIN_CONF)
+                answer = spoke and self.tool not in WAIT_TOOLS and (conf is None or conf >= TALK_MIN_CONF)
+                ok = done or clear or answer
+            if not ok:
                 self.ev("aside", text=text, **info)
                 self.js(type="aside", text=text)       # probably the instrument; shown, not answered
                 return
         self.info = info
+        self.maybe_learn(audio, text, words, conf, t_end)
         if self.speaking() is not None:
             # A short utterance while the tutor talks (longer ones already interrupted via on_speech).
             if not self.cfg["barge"] or is_backchannel(text):
@@ -1224,6 +1278,7 @@ async def ws_endpoint(ws: WebSocket):
         call.want_greeting = not msg.get("nogreet")
         call.locale = str(msg.get("locale") or "")[:8]
         call.resume = msg.get("resume") or ""
+        call.start_muted = bool(msg.get("muted"))     # the page's mute button carries over between calls
         if await call.start():
             call.started = True
             spawn(watchdog(call))

@@ -14,6 +14,7 @@ Line types (every line has "t" = seconds since the call started, and "type"):
   tool_result  id, content, error
   timing       marks (seconds after the end of the user's speech), fps
   config       cfg (settings changed during the call)
+  instrument   sounding, strings: something was already sounding on the instrument when the call started
   mic          the microphone recording (<id>.mic.wav) starts here
   mute         on = True when the user muted the microphone, False when they unmuted it
   error        text
