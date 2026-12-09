@@ -15,6 +15,9 @@ import time
 import urllib.request
 import wave
 
+sys.path.insert(0, "/opt/dashboard/monitoring/gpu-gateway")
+import gpu_client
+
 import numpy as np
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
@@ -28,7 +31,8 @@ import calllog  # noqa: E402
 STATIC = os.path.join(ROOT, "app", "static")
 CHAR_DIR = os.path.join(ROOT, "characters")
 LOG_DIR = os.path.join(ROOT, "logs")
-OLLAMA = os.environ.get("TUTOR_OLLAMA", "http://127.0.0.1:11434")
+OLLAMA = os.environ.get("TUTOR_OLLAMA", gpu_client.URL)
+GPU_YIELD_UNTIL = 0.0
 FPS = 25
 IDLE_RELEASE_S = int(os.environ.get("TUTOR_IDLE_RELEASE_S", "300"))   # free the GPU this long after a call
 NEED_VRAM_MB = int(os.environ.get("TUTOR_NEED_VRAM_MB", "14000"))
@@ -315,6 +319,10 @@ class Hub:
             import torch
             gc.collect()
             torch.cuda.empty_cache()
+        # Return freed CPU model/loading buffers as well as CUDA cache pages.
+        # Otherwise glibc can keep gigabytes after a tutor->work hand-over.
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
 
 
 hub = Hub()
@@ -1208,6 +1216,13 @@ class Call:
         self.cancel_turn()
         if self.listener:
             self.listener.stop()
+            # A listener owns the Parakeet models. Do not acknowledge GPU release
+            # while that thread is still transcribing or retains its model reference.
+            if self.listener.ident is not None:
+                await asyncio.to_thread(self.listener.join, 30)
+            if self.listener.is_alive():
+                raise RuntimeError("speech listener has not stopped; GPU release is not confirmed")
+            self.listener = None
         if self.llm:
             await self.llm.close()
         hub.tts.on_event = None
@@ -1268,9 +1283,10 @@ async def ws_endpoint(ws: WebSocket):
         t.add_done_callback(tasks.discard)
 
     async def begin(msg):
-        if msg.get("type") == "free_gpu":
-            await asyncio.get_running_loop().run_in_executor(None, ollama_unload, ollama_loaded())
-            await asyncio.sleep(3)
+        if time.monotonic() < GPU_YIELD_UNTIL:
+            call.js(type="notice", text="An LLM is taking the GPU; try again shortly.")
+            call.starting = False
+            return
         for k in call.cfg:
             if k in msg.get("cfg", {}):
                 call.cfg[k] = msg["cfg"][k]
@@ -1279,10 +1295,17 @@ async def ws_endpoint(ws: WebSocket):
         call.locale = str(msg.get("locale") or "")[:8]
         call.resume = msg.get("resume") or ""
         call.start_muted = bool(msg.get("muted"))     # the page's mute button carries over between calls
-        if await call.start():
-            call.started = True
-            spawn(watchdog(call))
-        call.starting = False
+        lease = None
+        try:
+            lease = await asyncio.to_thread(gpu_client.rpc, "/gpu/claim",
+                                            {"owner": "tutor", "pid": os.getpid(), "reclaim": True})
+            if await call.start():
+                call.started = True
+                spawn(watchdog(call))
+        finally:
+            if lease:
+                await asyncio.shield(asyncio.to_thread(gpu_client.rpc, "/gpu/ready", lease))
+            call.starting = False
 
     async def control(msg):
         async with call.ctl:              # one settings change at a time
@@ -1325,6 +1348,28 @@ async def ws_endpoint(ws: WebSocket):
 
 async def index():
     return FileResponse(os.path.join(STATIC, "index.html"), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/internal/yield")
+async def internal_gpu_yield(request: Request):
+    """Private gateway handshake: close any call and release all GPU workers before loading an LLM."""
+    global GPU_YIELD_UNTIL
+    if not request.client or request.client.host not in ("127.0.0.1", "::1"):
+        return JSONResponse({"error": "private endpoint"}, status_code=404)
+    GPU_YIELD_UNTIL = time.monotonic() + 60
+    call = hub.call
+    if call:
+        call.js(type="ended", text="A work LLM needs the GPU; this call has ended.")
+        await call.ws.close()
+        for _ in range(600):
+            if hub.call is None:
+                break
+            await asyncio.sleep(0.1)
+        if hub.call is not None:
+            return JSONResponse({"released": False, "error": "call is still closing"}, status_code=503)
+    async with hub.lock:
+        await hub.release()
+    return {"released": True, "stopped": call is not None}
 
 
 VOICES = sorted(d for d in os.listdir(os.path.join(ROOT, "voices")) if os.path.isdir(os.path.join(ROOT, "voices", d)) and not d.startswith("_")) \

@@ -34,6 +34,16 @@ Every Python environment is separate and built with `uv` (`.tools/` holds uv and
 
 ## Operating rules for this machine
 
+- **Basalt/GPU coordination (2026-12-07, deployed):** read
+  `/opt/dashboard/monitoring/docs/BASALT.md` for current deployment status. Tutor startup
+  admission and model visibility go through `172.28.240.1:11436`, not direct Ollama.
+  Keep the startup lease around the whole initial load; the private `/internal/yield`
+  endpoint must confirm worker release before an LLM can load. The work LLM and tutor
+  are mutually exclusive; do not add RAM parking or concurrent VRAM sharing.
+  Release joins the listener and trims the CPU heap; do not remove those teardown steps.
+  A real speech/TTS/FlashHead -> Qwen4 hand-over passed after the reduced-memory profile.
+  The owner clarified that the earlier kernel upgrade was on the Proxmox host.
+
 - The service may be in use for a live call. Before restarting it or running a test (the test scripts take over
   the current call), check for an open connection: `ss -tn state established '( sport = :8792 )'`.
 - `app/static/` is served from disk: page changes go live on reload without a restart; Python changes need one.

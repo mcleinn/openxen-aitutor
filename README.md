@@ -1,5 +1,24 @@
 # OpenXen AI Tutor
 
+## Shared GPU with Basalt (2026-12-07; deployed)
+
+The work LLM (Basalt/Qwen4 or Ollama) and the hobby tutor use the GPU at different times.
+Tutor startup asks the private gateway (`172.28.240.1:11436`) to reclaim idle LLM models
+and admit its load. Pending LLM requests or an LLM calendar reservation refuse admission.
+An LLM arriving during tutor startup waits for it to finish, then calls the loopback-only
+`POST /internal/yield` to close the call and release speech/TTS/avatar workers before loading.
+The existing watchdog also sees models from both engines via combined `/api/ps`.
+The conversational brain remains Claude Code; this changes GPU coordination, not that brain.
+See [/opt/dashboard/monitoring/docs/BASALT.md](/opt/dashboard/monitoring/docs/BASALT.md)
+for deployment status, monitoring, operation and rollback. The VM allocation is unchanged.
+
+GPU release joins the speech listener before dropping model references and trims freed
+CPU heap memory as well as clearing CUDA cache. A real non-recorded, non-speaking
+speech/TTS/FlashHead call successfully reclaimed idle Qwen4, then an incoming work request
+closed the call and reloaded Qwen4 in 14.50 s. The earlier interrupted attempt and Proxmox
+kernel clarification are recorded in the integration guide. Wait for the existing
+60-second LLM yield hold before starting a fresh hobby call after a model transition.
+
 An addition to the [OpenXen](https://github.com/mcleinn/openxen) project: a video-call tutor that teaches
 playing an isomorphic microtonal keyboard. You talk to a photorealistic tutor in English or German; the tutor
 works with the instrument while teaching.
