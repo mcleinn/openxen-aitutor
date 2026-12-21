@@ -392,9 +392,11 @@ FILLERS = {   # said when a tool keeps the tutor silent; first entry = first fil
 }
 POSE_AVATARS = {"flashhead"}
 FILL_AFTER_S = 2.0        # silence inside a reply before a filler is said
-SLOW_TOOL_S = 8.0         # a tool still running this long after the fillers: say that the keyboard is slow, once a reply
-SLOW = {"en": "The keyboard is answering slowly right now, one moment.",
-        "de": "Das Keyboard antwortet gerade langsam, einen Moment."}
+SLOW_TOOL_S = 8.0         # a tool call sent and not answered for this long (after the fillers): say so, once a reply.
+                          # Counted from the call itself, not from when Claude starts writing it (a long score
+                          # takes seconds to write, and that is not the keyboard being slow)
+SLOW = {"en": "One moment, this is taking a little longer.",
+        "de": "Einen Moment, das dauert etwas länger."}
 BACKCHANNEL = set("""mhm mm mmm hm hmm hmmm uh huh uhhuh aha ah oh ok okay okey yeah yes yep right sure cool nice
 wow i see got it thanks thank you alright ja jo genau stimmt klar gut okee achso ach so verstehe danke schön super
 toll na gut""".split())
@@ -481,6 +483,7 @@ class Call:
         self.live = {}                 # id -> Turn, until its last frame/audio has been sent
         self.tool = ""                 # tool Claude is running right now ("" = none)
         self.tool_t0 = 0.0             # when the current tool call started
+        self.tool_sent = None          # when the current tool call was sent (its input complete), until its result
         self.sounding = set()          # SOUND_TOOLS started on the instrument and not stopped
         self.said_recent = collections.deque()   # (monotonic, sentence) the tutor sent to be spoken, for echo checks
         self.pose = ""
@@ -563,6 +566,7 @@ class Call:
 
     def on_tool(self, kind, tid, name, data, error):
         if kind == "call":
+            self.tool_sent = time.monotonic()
             self.ev("tool_call", id=tid, name=name, input=data)
             short = name.rsplit("__", 1)[-1]
             act = (data or {}).get("action", "") if isinstance(data, dict) else ""
@@ -573,6 +577,7 @@ class Call:
             elif short in SOUND_TOOLS and act not in QUIET_ACTIONS:
                 self.sounding.add(short)
         else:
+            self.tool_sent = None
             self.ev("tool_result", id=tid, content=data, error=error)
 
     def persona(self):
@@ -1026,6 +1031,7 @@ class Call:
         import asr
         buf, lang, mood, started = "", None, "", False
         cur, fills, slow_said = [t], [0], [False]
+        self.tool_sent = None
         self.t_silence0 = time.monotonic()
 
         def fill_lang():
@@ -1039,7 +1045,8 @@ class Call:
                 c = cur[0]
                 quiet = self.silent_for(c)
                 if fills[0] >= 2:            # a slow keyboard (network, a long computation): say so once, then wait
-                    if not slow_said[0] and quiet >= SLOW_TOOL_S and time.monotonic() - self.tool_t0 >= SLOW_TOOL_S:
+                    sent = self.tool_sent
+                    if not slow_said[0] and sent is not None and quiet >= SLOW_TOOL_S and time.monotonic() - sent >= SLOW_TOOL_S:
                         slow_said[0] = True
                         self.speak(c, SLOW[fill_lang()], fill_lang(), "", filler=True)
                         cur[0] = self.next_segment(c)
