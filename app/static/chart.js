@@ -27,7 +27,7 @@
     constructor(svg, opts) {
       this.svg = svg; this.opts = opts || {};
       this.settings = {view: "notes", show: "auto"};
-      this.chart = null; this.clock = null; this.at = null; this.notes = []; this.marks = []; this.presses = [];
+      this.chart = null; this.clock = null; this.at = null; this.notes = []; this.marks = []; this.presses = []; this.played = [];
       this.ended = 0; this.localView = null;
       this.yLo = null; this.yHi = null; this.scrollX = null;
       this.layers = {};
@@ -49,16 +49,32 @@
     event(ev) {
       switch (ev.type) {
         case "settings": this.settings = {view: ev.view, show: ev.show}; this.localView = null; this._build(); break;
-        case "chart": this.chart = ev; this.clock = null; this.at = null; this.notes = []; this.marks = []; this.presses = [];
+        case "chart": this.chart = ev; this.clock = null; this.at = null; this.notes = []; this.marks = []; this.presses = []; this.played = [];
                       this.ended = 0; this.yLo = this.yHi = this.scrollX = null; this._prepare(); this._build(); break;
         case "clock": this.clock = {pos: ev.pos, rate: ev.rate, paused: ev.paused, t0: performance.now()}; break;
         case "at": this.at = ev.i; break;
         case "press": this.presses.push({...ev, t: performance.now()}); if (this.presses.length > 400) this.presses.shift(); break;
+        case "played": this._played(ev); break;
         case "notes": this.notes = ev.items; this._build(); break;
         case "marks": this.marks = ev.items; this._build(); break;
         case "chart_end": this.ended = performance.now(); break;
       }
       this._tellActive();
+    }
+
+    // the player's notes, as the tutor judged them: right ones fill their note, wrong ones are a red
+    // cross at the height played, joined to the note expected and marked with the difference in steps
+    _played(ev) {
+      if (!this.chart) return;
+      const notes = this.chart.notes, n = ev.i != null ? notes[ev.i] : null;
+      if (ev.ok && n) { n.done = true; if (ev.off != null) n.off = ev.off; }
+      else {
+        const shift = n && n.s === "lower" ? this.bassShift * this.chart.edo : 0;
+        this.played.push({p: ev.p, name: ev.n, y: ev.p - this.ref + shift, i: ev.i, dy: ev.dy, pos: ev.pos,
+                          col: n ? n.col : null, wall: performance.now()});
+        if (this.played.length > 200) this.played.shift();
+      }
+      this._dirtyPlayed = true;
     }
 
     _tellActive() {
@@ -157,7 +173,7 @@
       this._tellActive();
       if (!this.chart || !this.active()) return;
       const W = this.svg.clientWidth || 600, H = this.svg.clientHeight || 300;
-      const top = 34, bottom = H - 26, notes = this.chart.notes;
+      const top = 34 + (this.opts.topInset ? this.opts.topInset() : 0), bottom = H - 26, notes = this.chart.notes;
       const pos = this._pos();
       const cur = this._currentCol(pos);
       // where the view is: the playhead a third from the left
@@ -253,7 +269,33 @@
         const x = X(headX);
         el("line", {x1: x, x2: x, y1: top - 10, y2: bottom + 4, class: "head"}, P);
       }
-      // the player's notes: drawn here in the next step (layer "played"); kept in this.presses
+      // the player's notes
+      const PL = this.layers.played; PL.replaceChildren();
+      for (const n of notes) {
+        if (!n.done) continue;
+        const x = X(this._x(n)), y = Y(n.y);
+        if (x < -20 || x > W + 20) continue;
+        el("circle", {cx: x, cy: y, r: n.ch ? 7 : 9, class: "done"}, PL);
+        if (this.view === "rhythm" && n.off != null && Math.abs(n.off) > 0.06) {      // early or late: where it really came
+          const ax = X((n.t + n.off) * PX_PER_S);
+          el("line", {x1: x, x2: ax, y1: y + 12, y2: y + 12, class: n.off < 0 ? "early" : "late"}, PL);
+        }
+      }
+      let k = 0;
+      for (const w of this.played) {
+        const n = w.i != null ? notes[w.i] : null;
+        let x;
+        if (this.view === "rhythm" && w.pos != null) x = X(w.pos * PX_PER_S);
+        else if (n) x = X(this._x(n)) + 10 + 6 * (k++ % 3);
+        else x = X(headX);
+        if (x < -20 || x > W + 20) continue;
+        const y = Y(w.y);
+        if (n) {
+          el("line", {x1: x, y1: y, x2: X(this._x(n)), y2: Y(n.y), class: "miss-link"}, PL);
+          if (w.dy) el("text", {x: x + 9, y: y + 4, class: "miss-dy"}, PL).textContent = (w.dy > 0 ? "+" : "\u2212") + Math.abs(w.dy);
+        }
+        el("path", {d: `M${x - 5} ${y - 5} L${x + 5} ${y + 5} M${x + 5} ${y - 5} L${x - 5} ${y + 5}`, class: "miss"}, PL);
+      }
     }
   }
 

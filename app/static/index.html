@@ -50,6 +50,13 @@
   svg text.mv { fill:#dfe3ea; font-size:12px; font-weight:600; text-anchor:middle; paint-order:stroke; stroke:#11141a; stroke-width:4px; }
   svg .head { stroke:#5b9dff; stroke-width:2; opacity:.85; } svg .mark { fill:rgba(91,157,255,.12); stroke:rgba(91,157,255,.35); }
   svg .bubble rect, svg .bubble .tail { fill:#fff6d6; stroke:#d8c47a; } svg .bubble text { fill:#222; font-size:13px; font-weight:600; }
+  svg circle.done { fill:none; stroke:#fff; stroke-width:2.2; } svg .miss { stroke:#ff4d4d; stroke-width:3; stroke-linecap:round; }
+  svg .miss-link { stroke:#ff4d4d; stroke-width:1.2; stroke-dasharray:3 3; opacity:.8; } svg .miss-dy { fill:#ff8080; font-size:12px; font-weight:700; }
+  svg .early { stroke:#ffa94d; stroke-width:3; stroke-linecap:round; } svg .late { stroke:#b98cff; stroke-width:3; stroke-linecap:round; }
+  /* with the chart on, the legend is a row of swatches along its top: the same colours as its points */
+  .stage.sharing:not(.teacher) .legend { top:26px; bottom:auto; left:8px; right:calc(26% + 16px); max-width:none; background:transparent;
+       border:0; padding:0; display:flex; flex-wrap:wrap; gap:2px 14px; font-size:12.5px; z-index:2; }
+  .stage.sharing:not(.teacher) .legend div { margin:0; } .stage.sharing:not(.teacher) .legend i { width:13px; height:13px; }
   .caption { display:none; }   /* the spoken text is only in the transcript panel */
   .caption .you { color:var(--dim); font-size:13px; }
   .voiceonly { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--dim); }
@@ -563,7 +570,8 @@ let contour = null;
 function stageEl() { return document.querySelector(".stage"); }
 function onScreen(ev) {
   if (!contour) {
-    contour = new ContourChart($("chartSvg"), {onActive: on => {
+    contour = new ContourChart($("chartSvg"), {topInset: () => $("legend").classList.contains("on") ? $("legend").offsetHeight + 6 : 0,
+                                               onActive: on => {
       stageEl().classList.toggle("sharing", on);
       if (!on) stageEl().classList.remove("teacher");
     }});
