@@ -81,6 +81,21 @@ def mcp_file():
     return path, sorted(found)
 
 
+def tutor_lights(timeout=1.0, server="openxen-tutor"):
+    """What each lit colour of the instrument means, for the legend on the call page: GET /lights next
+    to the tutor's MCP endpoint, with the same headers (its token). None when it cannot be read."""
+    try:
+        with open(os.path.join(CWD, "mcp.json")) as f:
+            cfg = json.load(f)["mcpServers"][server]
+        url = cfg["url"].rstrip("/")
+        url = (url[:-4] if url.endswith("/mcp") else url) + "/lights"
+        req = urllib.request.Request(url, headers=dict(cfg.get("headers") or {}))
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode())
+    except Exception:
+        return None
+
+
 def mcp_tool(name, args, server="openxen-tutor", timeout=6.0):
     """Call one tool of a configured MCP server directly (no brain involved), e.g. to see at call start what
     the instrument is doing. Uses run/llm/mcp.json as written by mcp_file(). Returns the result (parsed JSON

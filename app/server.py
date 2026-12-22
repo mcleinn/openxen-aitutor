@@ -391,6 +391,7 @@ FILLERS = {   # said when a tool keeps the tutor silent; first entry = first fil
            "set_lights": ["Ich stelle kurz die Lichter ein."], "stop": ["Ich schalte das kurz aus."]},
 }
 POSE_AVATARS = {"flashhead"}
+LEGEND_EVERY_S = 0.25     # how often the legend of the lit colours is asked from the instrument
 FILL_AFTER_S = 2.0        # silence inside a reply before a filler is said
 SLOW_TOOL_S = 8.0         # a tool call sent and not answered for this long (after the fillers): say so, once a reply.
                           # Counted from the call itself, not from when Claude starts writing it (a long score
@@ -514,6 +515,28 @@ class Call:
         if audio and tid in self.live:
             self.live[tid].audio_s += len(audio) / 2 / self.sr
         self.out.put_nowait(bytes([kind]) + struct.pack("<III", tid, idx, len(audio)) + bytes(audio) + jpeg)
+
+    async def legend_loop(self):
+        """The legend of the lit colours, shown over the tutor's picture while keys are lit (like a
+        shared screen): asked from the instrument four times a second; a change goes to the page only
+        when it has held for two looks in a row, so a passing state (lights and labels set one after
+        the other) never shows."""
+        sent, seen, misses = None, None, 0
+        while not self.closed:
+            await asyncio.sleep(LEGEND_EVERY_S)
+            got = await asyncio.to_thread(llm_mod.tutor_lights)
+            if got is None:
+                misses += 1
+                if misses * LEGEND_EVERY_S >= 3 and sent and sent.get("show"):
+                    sent = {"show": False, "rows": []}
+                    self.js(type="legend", **sent)
+                continue
+            misses = 0
+            now = {"show": bool(got.get("show")), "rows": got.get("rows") or []}
+            if now == seen and now != sent:
+                sent = now
+                self.js(type="legend", **now)
+            seen = now
 
     async def pump(self):
         while True:
@@ -1271,6 +1294,7 @@ async def ws_endpoint(ws: WebSocket):
             await asyncio.sleep(0.1)
     call = hub.call = Call(ws)
     pump = asyncio.create_task(call.pump())
+    legend = asyncio.create_task(call.legend_loop())
     tasks = set()
 
     # Loading models and switching avatars take up to a minute. They run as tasks so this loop keeps
@@ -1348,6 +1372,7 @@ async def ws_endpoint(ws: WebSocket):
             t.cancel()
         await call.close()
         pump.cancel()
+        legend.cancel()
         hub.last_used = time.monotonic()
         if hub.call is call:
             hub.call = None
