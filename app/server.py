@@ -391,7 +391,6 @@ FILLERS = {   # said when a tool keeps the tutor silent; first entry = first fil
            "set_lights": ["Ich stelle kurz die Lichter ein."], "stop": ["Ich schalte das kurz aus."]},
 }
 POSE_AVATARS = {"flashhead"}
-LEGEND_EVERY_S = 0.25     # how often the legend of the lit colours is asked from the instrument
 FILL_AFTER_S = 2.0        # silence inside a reply before a filler is said
 SLOW_TOOL_S = 8.0         # a tool call sent and not answered for this long (after the fillers): say so, once a reply.
                           # Counted from the call itself, not from when Claude starts writing it (a long score
@@ -516,27 +515,15 @@ class Call:
             self.live[tid].audio_s += len(audio) / 2 / self.sr
         self.out.put_nowait(bytes([kind]) + struct.pack("<III", tid, idx, len(audio)) + bytes(audio) + jpeg)
 
-    async def legend_loop(self):
-        """The legend of the lit colours, shown over the tutor's picture while keys are lit (like a
-        shared screen): asked from the instrument four times a second; a change goes to the page only
-        when it has held for two looks in a row, so a passing state (lights and labels set one after
-        the other) never shows."""
-        sent, seen, misses = None, None, 0
-        while not self.closed:
-            await asyncio.sleep(LEGEND_EVERY_S)
-            got = await asyncio.to_thread(llm_mod.tutor_lights)
-            if got is None:
-                misses += 1
-                if misses * LEGEND_EVERY_S >= 3 and sent and sent.get("show"):
-                    sent = {"show": False, "rows": []}
-                    self.js(type="legend", **sent)
-                continue
-            misses = 0
-            now = {"show": bool(got.get("show")), "rows": got.get("rows") or []}
-            if now == seen and now != sent:
-                sent = now
-                self.js(type="legend", **now)
-            seen = now
+    async def screen_loop(self):
+        """The instrument's screen (the legend of the lit colours and the interval contour chart): its live
+        stream is read in a thread and every event goes to the page the moment it arrives. The tutor sends
+        lights and labels as one event, so nothing passing ever shows."""
+        loop = asyncio.get_running_loop()
+
+        def forward(ev):
+            loop.call_soon_threadsafe(lambda: self.js(type="screen", ev=ev))
+        await asyncio.to_thread(llm_mod.tutor_screen, forward, lambda: self.closed)
 
     async def pump(self):
         while True:
@@ -1294,7 +1281,7 @@ async def ws_endpoint(ws: WebSocket):
             await asyncio.sleep(0.1)
     call = hub.call = Call(ws)
     pump = asyncio.create_task(call.pump())
-    legend = asyncio.create_task(call.legend_loop())
+    legend = asyncio.create_task(call.screen_loop())
     tasks = set()
 
     # Loading models and switching avatars take up to a minute. They run as tasks so this loop keeps
@@ -1382,6 +1369,10 @@ async def index():
     return FileResponse(os.path.join(STATIC, "index.html"), headers={"Cache-Control": "no-store"})
 
 
+async def chart_js():
+    return FileResponse(os.path.join(STATIC, "chart.js"), media_type="text/javascript", headers={"Cache-Control": "no-store"})
+
+
 @app.post("/internal/yield")
 async def internal_gpu_yield(request: Request):
     """Private gateway handshake: close any call and release all GPU workers before loading an LLM."""
@@ -1466,6 +1457,7 @@ async def upload_character(request: Request, name: str):
 # Tailscale Serve publishes the app under /tutor; register every route with and without the prefix.
 for prefix in ("", "/tutor"):
     app.add_api_route(prefix + "/", index, methods=["GET"])
+    app.add_api_route(prefix + "/chart.js", chart_js, methods=["GET"])
     app.add_api_route(prefix + "/api/turns.csv", turns_csv, methods=["GET"])
     app.add_api_route(prefix + "/api/info", info, methods=["GET"])
     app.add_api_route(prefix + "/api/calls", calls_list, methods=["GET"])

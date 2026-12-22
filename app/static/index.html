@@ -28,6 +28,28 @@
             border-radius:10px; padding:8px 11px; font-size:14px; opacity:0; transform:translateY(6px); transition:opacity .25s, transform .25s; pointer-events:none; }
   .legend.on { opacity:1; transform:none; }
   .legend div { display:flex; align-items:center; gap:9px; margin:3px 0; } .legend i { width:18px; height:18px; border-radius:4px; flex:none; border:1px solid rgba(255,255,255,.25); }
+  /* the instrument's "shared screen": the interval contour chart takes the stage, the tutor's picture goes small */
+  .share { position:absolute; inset:0; display:none; background:#11141a; }
+  .stage.sharing .share { display:block; }
+  .stage.sharing { aspect-ratio:auto; height:min(78vh, 135vw); }
+  .stage.sharing canvas { position:absolute; top:8px; right:8px; width:26%; height:auto; aspect-ratio:1/1; border-radius:10px;
+                          border:1px solid var(--line); z-index:3; cursor:pointer; }
+  .stage.sharing .voiceonly { display:none; }
+  .stage.sharing.teacher .share { display:none; } .stage.sharing.teacher { aspect-ratio:1/1; height:auto; }
+  .stage.sharing.teacher canvas { position:static; width:100%; height:100%; border:0; border-radius:0; }
+  .stage.sharing.teacher #toChart { display:block; }
+  #toChart { display:none; position:absolute; top:8px; right:8px; z-index:4; font-size:13px; padding:6px 10px; }
+  .share svg { width:100%; height:100%; display:block; touch-action:manipulation; }
+  .share .tools { position:absolute; bottom:8px; right:8px; display:flex; gap:6px; z-index:2; }
+  .share .tools button { font-size:12.5px; padding:4px 9px; border-radius:7px; }
+  .share .title { position:absolute; top:30px; left:10px; font-size:12px; color:var(--dim); }
+  svg .zero { stroke:#8b93a3; stroke-width:1.2; } svg .octave { stroke:#2e3440; stroke-dasharray:4 4; } svg .bar { stroke:#262c37; }
+  svg .axis { fill:#7c8494; font-size:11px; } svg .keytext { fill:#c7ccd6; font-size:12.5px; } svg .keyline { stroke-width:3; }
+  svg .line { fill:none; stroke-width:2.4; stroke-linejoin:round; stroke-linecap:round; } svg .line.lower { stroke-width:2; opacity:.9; }
+  svg circle.note { stroke:#11141a; stroke-width:1.5; } svg circle.note.now { stroke:#fff; stroke-width:3.5; r:9; }
+  svg text.mv { fill:#dfe3ea; font-size:12px; font-weight:600; text-anchor:middle; paint-order:stroke; stroke:#11141a; stroke-width:4px; }
+  svg .head { stroke:#5b9dff; stroke-width:2; opacity:.85; } svg .mark { fill:rgba(91,157,255,.12); stroke:rgba(91,157,255,.35); }
+  svg .bubble rect, svg .bubble .tail { fill:#fff6d6; stroke:#d8c47a; } svg .bubble text { fill:#222; font-size:13px; font-weight:600; }
   .caption { display:none; }   /* the spoken text is only in the transcript panel */
   .caption .you { color:var(--dim); font-size:13px; }
   .voiceonly { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--dim); }
@@ -95,6 +117,9 @@
       <div class="voiceonly" id="voiceonly"><div class="ringbox" id="ringbox">
         <svg viewBox="0 0 120 120"><circle class="bg" cx="60" cy="60" r="54"/><circle class="fg" id="ringfg" cx="60" cy="60" r="54"/></svg>
         <div class="ovtext"><div id="ovText">Press “Start call”</div><div id="ovSub"></div></div></div></div>
+      <div class="share" id="share"><svg id="chartSvg"></svg>
+        <div class="tools"><button id="chartView" title="Evenly spaced notes, or time (rhythm)">Rhythm</button></div></div>
+      <button id="toChart">Show the chart</button>
       <div class="legend" id="legend"></div>
     </div>
     <div class="bar">
@@ -134,6 +159,7 @@
     </details>
   </aside>
 </main>
+<script src="chart.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const base = location.pathname.replace(/\/(index\.html)?$/, "");
@@ -512,7 +538,7 @@ function onJson(m) {
     }, 400);
   }
   else if (m.type === "notice") notice(m.text);
-  else if (m.type === "legend") showLegend(m);
+  else if (m.type === "screen") onScreen(m.ev);
   else if (m.type === "gpu_busy") {
     notice(`The GPU is used by an LLM (${m.models.join(", ")}).`);
     if (confirm(`The GPU is used by ${m.models.join(", ")}. Unload it and start the call?`)) ws.send(JSON.stringify({ type: "free_gpu", cfg: cfg() })); else endCall();
@@ -532,6 +558,24 @@ async function startCall(resume) {
   ws.onmessage = e => typeof e.data === "string" ? onJson(JSON.parse(e.data)) : onBinary(e.data);
   ws.onclose = () => { if (inCall) endCall(); };
 }
+// the instrument's screen: legend and contour chart (chart.js)
+let contour = null;
+function stageEl() { return document.querySelector(".stage"); }
+function onScreen(ev) {
+  if (!contour) {
+    contour = new ContourChart($("chartSvg"), {onActive: on => {
+      stageEl().classList.toggle("sharing", on);
+      if (!on) stageEl().classList.remove("teacher");
+    }});
+    $("share").addEventListener("click", e => { if (e.target.closest(".tools")) return; stageEl().classList.add("teacher"); });
+    $("cv").addEventListener("click", () => { if (stageEl().classList.contains("sharing")) stageEl().classList.add("teacher"); });
+    $("toChart").addEventListener("click", () => stageEl().classList.remove("teacher"));
+    $("chartView").addEventListener("click", () => { contour.toggleView(); $("chartView").textContent = contour.view === "notes" ? "Rhythm" : "Notes"; });
+  }
+  if (ev.type === "legend") showLegend(ev);
+  contour.event(ev);
+  if (ev.type === "settings") $("chartView").textContent = contour.view === "notes" ? "Rhythm" : "Notes";
+}
 function showLegend(m) {
   const box = $("legend");
   if (m.show && m.rows && m.rows.length) {
@@ -545,7 +589,7 @@ function showLegend(m) {
 
 function endCall() {
   const was = inCall;
-  showLegend({show: false});
+  showLegend({show: false}); stageEl().classList.remove("sharing", "teacher");
   inCall = false; try { ws && ws.close(); } catch (e) {}
   gate = true; awaiting = false; lastFace = ""; blackout(was ? "Call ended" : "Press “Start call”"); setProgress(null); if (was) tone(SOUND.down);
   status("Not connected"); $("call").textContent = "Start call"; $("call").className = "primary"; $("call").disabled = false;

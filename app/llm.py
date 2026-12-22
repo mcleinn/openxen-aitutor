@@ -81,6 +81,45 @@ def mcp_file():
     return path, sorted(found)
 
 
+def tutor_url(path, server="openxen-tutor"):
+    """(url, headers) of a path next to the tutor's MCP endpoint, with its token; None if not configured."""
+    try:
+        with open(os.path.join(CWD, "mcp.json")) as f:
+            cfg = json.load(f)["mcpServers"][server]
+    except Exception:
+        return None
+    url = cfg["url"].rstrip("/")
+    return (url[:-4] if url.endswith("/mcp") else url) + path, dict(cfg.get("headers") or {})
+
+
+def tutor_screen(on_event, stop, server="openxen-tutor"):
+    """Read the instrument's live screen stream (GET /screen, server-sent events: the legend of the lit
+    colours and the contour chart) and hand every event to on_event(dict) the moment it arrives, until
+    stop() is true; reconnects after a second when the stream breaks. Runs in its own thread."""
+    import time as _time
+    while not stop():
+        where = tutor_url("/screen", server)
+        if where is None:
+            _time.sleep(2)
+            continue
+        url, headers = where
+        try:
+            req = urllib.request.Request(url, headers={**headers, "Accept": "text/event-stream"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                for raw in r:
+                    if stop():
+                        return
+                    line = raw.decode("utf-8", "replace").strip()
+                    if line.startswith("data: "):
+                        try:
+                            on_event(json.loads(line[6:]))
+                        except Exception:
+                            pass
+        except Exception:
+            pass
+        _time.sleep(1)
+
+
 def tutor_lights(timeout=1.0, server="openxen-tutor"):
     """What each lit colour of the instrument means, for the legend on the call page: GET /lights next
     to the tutor's MCP endpoint, with the same headers (its token). None when it cannot be read."""
